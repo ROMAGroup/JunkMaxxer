@@ -44,7 +44,8 @@ jobs:
           unformatted="$(gofmt -l .)"
           test -z "$unformatted" || { echo "run gofmt -w on:"; echo "$unformatted"; exit 1; }
       - run: go vet ./...
-      - run: go test ./...
+      # -count=1: setup-go restores Go's cache, and a saved pass says nothing about this machine.
+      - run: go test -count=1 ./...
       - run: go run ./cmd/jm directive
       - run: go run ./cmd/jm env
       - run: go run ./cmd/jm exec -tail 5 -- go version
