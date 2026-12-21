@@ -77,6 +77,14 @@ func hashLoop(stop <-chan struct{}, counter *atomic.Int64) {
 	}
 }
 
+// secs returns d in seconds, floored at one millisecond. Some clocks (Windows runners) tick so
+// coarsely that a short operation times as zero; dividing by that gives +Inf, which is not a
+// measurement and cannot be written as JSON. With the floor, a rate from a too-short run is a
+// lower bound instead.
+func secs(d time.Duration) float64 {
+	return max(d, time.Millisecond).Seconds()
+}
+
 // cpuRate runs threads hash loops for dur and returns total MB/s.
 func cpuRate(dur time.Duration, threads int) float64 {
 	var counter atomic.Int64
@@ -90,7 +98,7 @@ func cpuRate(dur time.Duration, threads int) float64 {
 	time.Sleep(dur)
 	close(stop)
 	wg.Wait()
-	return float64(counter.Load()) / mb / time.Since(start).Seconds()
+	return float64(counter.Load()) / mb / secs(time.Since(start))
 }
 
 // CPUResult is single-thread and all-thread compute throughput.
@@ -143,7 +151,7 @@ func Sustain(total, interval time.Duration, threads int) SustainResult {
 	for time.Since(start) < total {
 		time.Sleep(interval)
 		now, n := time.Now(), counter.Load()
-		res.Samples = append(res.Samples, float64(n-last)/mb/now.Sub(lastT).Seconds())
+		res.Samples = append(res.Samples, float64(n-last)/mb/secs(now.Sub(lastT)))
 		last, lastT = n, now
 	}
 	close(stop)
@@ -196,7 +204,7 @@ func Memory(sizeMB int) (MemResult, error) {
 		copy(dst, src)
 		rounds++
 	}
-	res.SeqGBs = float64(rounds) * float64(half) / (1 << 30) / time.Since(start).Seconds()
+	res.SeqGBs = float64(rounds) * float64(half) / (1 << 30) / secs(time.Since(start))
 	src, dst = nil, nil
 	runtime.GC()
 
@@ -291,7 +299,7 @@ func Disk(dir string, sizeMB, fsyncs int) (res DiskResult, err error) {
 	if err := f.Sync(); err != nil {
 		return res, fmt.Errorf("sync: %w", err)
 	}
-	res.WriteMBs = float64(sizeMB) / time.Since(start).Seconds()
+	res.WriteMBs = float64(sizeMB) / secs(time.Since(start))
 
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return res, err
@@ -304,7 +312,7 @@ func Disk(dir string, sizeMB, fsyncs int) (res DiskResult, err error) {
 	if n != int64(sizeMB)*mb {
 		return res, fmt.Errorf("read back %d bytes, wrote %d", n, int64(sizeMB)*mb)
 	}
-	res.ReadCachedMBs = float64(sizeMB) / time.Since(start).Seconds()
+	res.ReadCachedMBs = float64(sizeMB) / secs(time.Since(start))
 
 	small := block[:4096]
 	lat := make([]float64, 0, fsyncs)

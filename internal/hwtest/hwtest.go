@@ -453,7 +453,9 @@ func phaseOversub(c *runCtx, units, govJobs, rawJobs int) (any, []string, error)
 		notes = append(notes, fmt.Sprintf("ungoverned (%d jobs, %d MB peak) did not finish within %.0fs, 10x the governed time, and was stopped: governing is what makes this workload finish", rawJobs, res.Raw.PeakMB, limit.Seconds()))
 		return res, notes, nil
 	}
-	res.RawVsGovPct = 100 * (res.Raw.WallSec - gov.WallSec) / gov.WallSec
+	if gov.WallSec > 0 { // a coarse clock can time a tiny run as zero
+		res.RawVsGovPct = 100 * (res.Raw.WallSec - gov.WallSec) / gov.WallSec
+	}
 	res.GovernedWins = res.RawVsGovPct > 0
 	if res.GovernedWins {
 		notes = append(notes, fmt.Sprintf("governed (%d jobs) took %.1fs, ungoverned (%d jobs) %.1fs: ungoverned was %.0f%% slower", govJobs, gov.WallSec, rawJobs, res.Raw.WallSec, res.RawVsGovPct))

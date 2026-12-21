@@ -1,6 +1,7 @@
 package probe
 
 import (
+	"encoding/json"
 	"os"
 	"testing"
 	"time"
@@ -34,8 +35,9 @@ func TestCPUScale(t *testing.T) {
 }
 
 func TestSustain(t *testing.T) {
-	r := Sustain(120*time.Millisecond, 30*time.Millisecond, 2)
-	if len(r.Samples) < 3 || r.FirstMBs <= 0 || r.LastMBs <= 0 {
+	// A busy shared runner can stall for hundreds of ms, so ask for many samples and need few.
+	r := Sustain(600*time.Millisecond, 20*time.Millisecond, 2)
+	if len(r.Samples) < 2 || r.FirstMBs <= 0 || r.LastMBs <= 0 {
 		t.Fatalf("%+v", r)
 	}
 	if one := Sustain(20*time.Millisecond, time.Hour, 1); len(one.Samples) != 1 {
@@ -68,5 +70,21 @@ func TestDiskCleansUp(t *testing.T) {
 	}
 	if _, err := Disk(dir+"-missing", 1, 1); err == nil {
 		t.Fatal("missing directory accepted")
+	}
+}
+
+func TestRatesStayFiniteOnACoarseClock(t *testing.T) {
+	if got := secs(0); got != 0.001 {
+		t.Fatalf("secs(0) = %v, want the 1 ms floor", got)
+	}
+	if got := secs(2 * time.Second); got != 2 {
+		t.Fatalf("secs(2s) = %v", got)
+	}
+	r, err := Disk(t.TempDir(), 1, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := json.Marshal(r); err != nil {
+		t.Fatalf("disk result must encode as JSON: %v (%+v)", err, r)
 	}
 }
