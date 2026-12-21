@@ -22,7 +22,8 @@ The directive is enforced in code, not just written down:
 | Lock | Where | What breaks if you drift |
 |---|---|---|
 | Exact text + rules, SHA-256 pinned | `internal/directive/directive.go`, `directive_test.go` | `go test ./...` and CI fail on any wording change |
-| Every entry doc quotes it verbatim | `DIRECTIVE.md`, `README.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` | `TestEntryDocsQuoteDirective` fails |
+| Every entry doc quotes it verbatim | `DIRECTIVE.md`, `README.md`, `AGENTS.md` | `TestEntryDocsQuoteDirective` fails |
+| Every agent loads `AGENTS.md`, and the directive with it | `CLAUDE.md`, `GEMINI.md` contain only the import | `TestAgentFilesOnlyImportAgents` fails |
 | This file lists every rule verbatim | `DIRECTIVE.md` | `TestDirectiveDocListsRules` fails |
 | Rule 6: no third-party dependencies | `go.mod` | `TestNoThirdPartyDependencies` fails on any `require` |
 | Agents see it first | `jm directive`, first section of `jm context`, MCP `initialize` instructions, first MCP tool `jm_directive` | MCP tests fail |

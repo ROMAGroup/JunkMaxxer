@@ -2,10 +2,10 @@
 // rules every feature must follow to serve it.
 //
 // The directive is set in stone. Its exact bytes are pinned by a SHA-256 lock in
-// directive_test.go, and the tests also require every entry document (README, AGENTS, CLAUDE,
-// GEMINI, DIRECTIVE) to quote Text verbatim. Changing the wording here, or dropping it from a doc,
-// fails `go test ./...` and CI. A change is possible only as a deliberate, reviewed edit of the
-// lock itself, never as a side effect.
+// directive_test.go, and the tests also require every entry document (README, AGENTS, DIRECTIVE)
+// to quote Text verbatim, and CLAUDE and GEMINI to be nothing but an import of AGENTS. Changing
+// the wording here, or dropping it from a doc, fails `go test ./...` and CI. A change is possible
+// only as a deliberate, reviewed edit of the lock itself, never as a side effect.
 package directive
 
 import (

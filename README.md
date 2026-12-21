@@ -12,8 +12,8 @@ JunkMaxxer is a playbook for turning low-spec/"crappy" hardware into a reliable 
 
 - [`DIRECTIVE.md`](DIRECTIVE.md) — the directive, its rules, and how it is locked (tests + CI).
 - [`AGENTS.md`](AGENTS.md) — source of truth for agent behavior and performance workflow.
-- [`CLAUDE.md`](CLAUDE.md) — Claude-specific entry point (defers to `AGENTS.md`).
-- [`GEMINI.md`](GEMINI.md) — Gemini-specific entry point (defers to `AGENTS.md`).
+- [`CLAUDE.md`](CLAUDE.md) — imports `AGENTS.md` for Claude; nothing else goes in it.
+- [`GEMINI.md`](GEMINI.md) — imports `AGENTS.md` for Gemini; nothing else goes in it.
 - [`WORKSTATION_PLAYBOOK.md`](WORKSTATION_PLAYBOOK.md) — triage steps, quick wins, OS/toolchain tuning, and measurement commands.
 - [`BASELINE.md`](BASELINE.md) — template for recording machine specs and before/after benchmarks.
 - [`NOTES.md`](NOTES.md) — short practical notes and rules of thumb.
@@ -120,4 +120,4 @@ JunkMaxxer prioritizes:
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+BSD 3-Clause — see [`LICENSE`](LICENSE).

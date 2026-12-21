@@ -6,6 +6,26 @@
 
 Every action in this repo must serve the directive. Its rules and its lock (a SHA-256 pinned in `internal/directive`, enforced by `go test ./...` and CI) are in [`DIRECTIVE.md`](DIRECTIVE.md). Do not reword the directive or change its lock; that is the project owner's call alone.
 
+## ROMA context
+
+JunkMaxxer is a ROMA Group repo.
+- Org context: read https://github.com/ROMAGroup/About/blob/main/AGENTS.md first.
+- How to work: follow https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/AGENTS.md in this repo. The rules below add to it.
+- Cross-repo rules: https://github.com/ROMAGroup/About/blob/main/working-across-repos.md
+- Merging: squash only, once CI and `review-gate` are green, as the handbook says.
+- Language: Go, standard library only, because rule 6 asks for one dependency-free binary.
+
+## Build and test
+
+```sh
+gofmt -l .        # must print nothing
+go vet ./...
+go test ./...     # about 20 s
+go build -o bin/jm ./cmd/jm
+```
+
+CI (`.github/workflows/platforms.yml`) runs these on Linux and Windows, plus the Lean proofs, the cross-compile targets and the container tests. macOS runs are paused (studio lead, 2026-12-18): a PR whose change differs there says "macOS: not tested (paused)".
+
 ## Mission
 
 **JunkMaxxer** turns trash hardware into the best possible workstation for AI-agent work. The goal is to eke out maximum performance for running, building, and testing agent-driven workflows on low-spec machines.
@@ -64,6 +84,9 @@ This repo is primarily a playbook + operating instructions. Treat performance as
 - If a tweak helped, add it to `WORKSTATION_PLAYBOOK.md`.
 - If a tweak is risky or machine-specific, note prerequisites and rollback steps.
 
+### Giving tuning advice
+- Follow section 8 of [`WORKSTATION_PLAYBOOK.md`](WORKSTATION_PLAYBOOK.md): what it changes, the mechanism, the command, how to verify, how to roll back.
+
 ## Safety & boundaries
 
 - **Do not** run destructive cleanup (`rm -rf`, disk cleanup, registry edits) without explicit user confirmation and a clear scope.
@@ -84,7 +107,7 @@ This repo is primarily a playbook + operating instructions. Treat performance as
 - `DIRECTIVE.md` — the directive, its rules and its lock.
 - `README.md` — project overview.
 - `AGENTS.md` — this file (source of truth for agent behavior).
-- `CLAUDE.md` / `GEMINI.md` — model-specific entry points.
+- `CLAUDE.md` / `GEMINI.md` — only import this file; never edit them.
 - `WORKSTATION_PLAYBOOK.md` — practical tuning and triage steps.
 - `BASELINE.md` — template for recording machine specs and measurements.
 - `HARDWARE_TEST.md` — runbook for the full hardware test (`jm hwtest`). Operator-run: its pressure phases make the machine stutter, so an agent prints the plan and asks before adding `-run -allow-pressure`.
