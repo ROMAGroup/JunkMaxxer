@@ -110,11 +110,21 @@ type CPUResult struct {
 	Efficiency float64 `json:"efficiency"` // scaling / threads: 1.0 = perfect
 }
 
-// CPUScale measures compute with one thread and with every logical CPU, each for dur.
+// CPUScale measures compute with one thread and with every logical CPU, each for dur in total.
+//
+// Each figure is the best of three bursts. Interference only lowers a rate, so the best burst is
+// the cleanest reading. A single burst on one thread read anywhere from 1070 to 1940 MB/s on an
+// idle laptop with fast and slow cores (2026-12-21), which made the scaling figure, and the
+// "useful jobs" number derived from it, a matter of luck.
 func CPUScale(dur time.Duration) CPUResult {
 	r := CPUResult{Threads: runtime.NumCPU()}
-	r.SingleMBs = cpuRate(dur, 1)
-	r.AllMBs = cpuRate(dur, r.Threads)
+	burst := max(dur/3, time.Millisecond)
+	for range 3 {
+		r.SingleMBs = max(r.SingleMBs, cpuRate(burst, 1))
+	}
+	for range 3 {
+		r.AllMBs = max(r.AllMBs, cpuRate(burst, r.Threads))
+	}
 	if r.SingleMBs > 0 {
 		r.Scaling = r.AllMBs / r.SingleMBs
 		r.Efficiency = r.Scaling / float64(r.Threads)

@@ -18,6 +18,9 @@ JunkMaxxer is a playbook for turning low-spec/"crappy" hardware into a reliable 
 - [`BASELINE.md`](BASELINE.md) — template for recording machine specs and before/after benchmarks.
 - [`NOTES.md`](NOTES.md) — short practical notes and rules of thumb.
 - [`HARDWARE_TEST.md`](HARDWARE_TEST.md) — runbook for the full hardware test (`jm hwtest`): the next step.
+- [`REPORT.md`](REPORT.md) — `jm report`: ASCII dashboard, HTML page, and a compact delta format for agents.
+- [`JUDGE.md`](JUDGE.md) — running judged code and agents in a container, away from the signing key; the no-container options.
+- [`LAB.md`](LAB.md) — the lab: profile any program on this hardware, list its inefficiencies, and judge fixes in few runs; how agents share the work.
 - [`SERVICE.md`](SERVICE.md) — the always-on background service: the two switches, what it detects, what it may change, and the agent.
 - [`proofs/`](proofs/README.md) — Lean 4 proofs about the decision core, and the vectors that tie them to the Go code.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — the `jm` toolkit: stack choice, components, exam format, grading pipeline, anti-cheat layers and their limits.
@@ -72,11 +75,21 @@ bin/jm mcp -role agent             # the same context and read-only tools over M
 
 Safety defaults: work areas are protected by default, only JunkMaxxer-owned disposable areas can be deleted, protected paths are never removed, and anything that deletes or stops something is a dry run until confirmed with its token.
 
+## Optimizing a program for this hardware
+
+```
+jm lab add -name app -dir ./app -same-output -- ./app --batch input.dat
+jm lab profile app      # what it wastes here, with mechanisms and what to try
+jm lab try app -label idea -dir ../app-copy   # faster, slower, no difference or broken
+```
+
+Works for builds, tests and consumer apps alike. Experiments stop as soon as the answer is clear, reuse a recent baseline, and are judged by the lab, not by whoever proposed the change. Agents pick up hypotheses from the shared queue and hand modified copies back over MCP. See [`LAB.md`](LAB.md).
+
 ## Always on
 
 ```
-jm daemon install -apply    # start the background service at sign-in (per-user; shows its plan without -apply)
-jm on                       # master switch; jm off idles everything
+jm setup -ram-gb 8 -apply   # one command: measure the machine, write the policy, start the service
+jm on / jm off              # master switch; off idles everything
 jm agent on                 # optional: a model proposes the corrections (subscription CLI or API key)
 jm check                    # vet + tests + proofs together, cheat-resistant, signed receipt
 ```

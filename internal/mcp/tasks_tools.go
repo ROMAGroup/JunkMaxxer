@@ -10,6 +10,8 @@ import (
 
 	"junkmaxxer/internal/chunk"
 	"junkmaxxer/internal/coord"
+	"junkmaxxer/internal/judge"
+	"junkmaxxer/internal/lab"
 	"junkmaxxer/internal/planner"
 	"junkmaxxer/internal/policy"
 	"junkmaxxer/internal/store"
@@ -20,6 +22,33 @@ import (
 // agentTaskTools are safe for agents: they plan, coordinate, and work in their own area.
 func agentTaskTools() []tool {
 	return []tool{
+		{
+			Name:        "jm_lab_list",
+			Description: "Programs set up for optimization on this machine (lab targets): name, folder, workload command, and whether a stored profile exists. Read-only.",
+			InputSchema: schema(map[string]any{}),
+			run:         runLabList,
+		},
+		{
+			Name:        "jm_lab_profile",
+			Description: "The measured profile of a lab target: timings and a list of its inefficiencies on this hardware, each with the mechanism and changes worth trying. Returns the stored profile; with refresh=true it re-measures (about six runs of the workload, so it takes that long).",
+			InputSchema: schema(map[string]any{
+				"name":    prop("string", "target name"),
+				"refresh": prop("boolean", "measure again instead of returning the stored profile"),
+			}, "name"),
+			run: runLabProfile,
+		},
+		{
+			Name:        "jm_lab_try",
+			Description: "Have JunkMaxxer judge one optimization. Make your change in a COPY of the target's folder (never in place) and pass that copy as dir, and/or pass settings as env. JunkMaxxer runs the operator's check on it, then times it against the baseline, interleaved, stopping as soon as the answer is clear. Returns faster / slower / no-difference / broken with the run times and a signed record. You do not report the speed yourself: this tool's verdict is the result. A variant whose output differs from the baseline's (when the target requires the same output) is broken, however fast.",
+			InputSchema: schema(map[string]any{
+				"name":  prop("string", "target name"),
+				"label": prop("string", "short name for this idea (letters, digits, - and _)"),
+				"dir":   prop("string", "absolute path of your modified copy of the program"),
+				"env":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "KEY=VALUE settings for the variant's runs"},
+				"agent": prop("string", "your agent name, recorded with the result"),
+			}, "name", "label"),
+			run: runLabTry,
+		},
 		{
 			Name:        "jm_plan",
 			Description: "Check whether a task can run on this machine under policy.json. Returns blockers, notes and advice. Runs nothing.",
@@ -442,4 +471,83 @@ func minutes(n int) time.Duration {
 		n = 15
 	}
 	return time.Duration(n) * time.Minute
+}
+
+func runLabList(json.RawMessage) (any, error) {
+	home, err := store.Home()
+	if err != nil {
+		return nil, err
+	}
+	type row struct {
+		Name     string   `json:"name"`
+		Dir      string   `json:"dir"`
+		Run      []string `json:"run"`
+		Profiled bool     `json:"profiled"`
+	}
+	out := []row{}
+	for _, n := range lab.Names(home) {
+		t, err := lab.Load(home, n)
+		if err != nil {
+			continue
+		}
+		_, perr := lab.LoadProfile(home, n)
+		out = append(out, row{Name: n, Dir: t.Dir, Run: t.Run, Profiled: perr == nil})
+	}
+	return out, nil
+}
+
+func runLabProfile(args json.RawMessage) (any, error) {
+	var a struct {
+		Name    string `json:"name"`
+		Refresh bool   `json:"refresh"`
+	}
+	if err := decode(args, &a); err != nil {
+		return nil, err
+	}
+	home, err := store.Home()
+	if err != nil {
+		return nil, err
+	}
+	if !a.Refresh {
+		return lab.LoadProfile(home, a.Name)
+	}
+	t, err := lab.Load(home, a.Name)
+	if err != nil {
+		return nil, err
+	}
+	l, err := judge.Lab(home)
+	if err != nil {
+		return nil, err
+	}
+	return l.ProfileTarget(t)
+}
+
+func runLabTry(args json.RawMessage) (any, error) {
+	var a struct {
+		Name  string   `json:"name"`
+		Label string   `json:"label"`
+		Dir   string   `json:"dir"`
+		Env   []string `json:"env"`
+		Agent string   `json:"agent"`
+	}
+	if err := decode(args, &a); err != nil {
+		return nil, err
+	}
+	home, err := store.Home()
+	if err != nil {
+		return nil, err
+	}
+	t, err := lab.Load(home, a.Name)
+	if err != nil {
+		return nil, err
+	}
+	by := "agent"
+	if store.ValidName(a.Agent) {
+		by = "agent " + a.Agent
+	}
+	l, err := judge.Lab(home)
+	if err != nil {
+		return nil, err
+	}
+	return l.Try(t, lab.Variant{Label: a.Label, Dir: a.Dir, Env: a.Env, By: by})
 }

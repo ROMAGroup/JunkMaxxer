@@ -29,7 +29,7 @@ jm on
 `install` is per-user: a script in the Windows Startup folder, a systemd user unit, or a launchd
 agent, whichever it finds. No administrator rights, no system-wide setting. It copies `jm` to
 `JM_HOME/service/` so rebuilding the `jm` you run by hand never collides with the running service.
-Undo with `jm daemon uninstall -apply`. Only the Windows launcher has been run on real hardware;
+On Windows, if a compiled launcher named `jm-launch.exe` sits beside the service binary in `JM_HOME/service/`, `install` copies that into the Startup folder instead of writing the script (and removes the script). The launcher is yours to build; this module ships none. Undo with `jm daemon uninstall -apply`. Only the Windows launcher has been run on real hardware;
 the other two follow their launchers' documentation and are unit-tested for shape only.
 
 Other commands: `jm daemon start | stop | log | once` (`once` runs one cycle in the foreground).
@@ -70,9 +70,10 @@ There is a closed list of actions. Nothing on it deletes a file, stops a process
 - **Automatic changes are off by default.** `jm evolve auto on` allows them. Off, everything is
   recorded as a proposal you can apply with `jm evolve apply <id>`.
 - **The canary decides.** `jm evolve canary -- <a build or test you care about>` sets a command the
-  service times (median of 3 governed runs) before and after any change that affects running work.
-  The change is kept only if the canary is at least 5% faster; otherwise the previous setting is
-  put back. Whoever proposed the change never reports its result.
+  service times (5 governed runs) before and after any change that affects running work. The
+  change is kept only if the typical run is at least 5% faster **and** a statistical test finds
+  the difference larger than chance (5% level; see `LAB.md`). Otherwise the previous setting is
+  put back, so a lucky set of runs on a noisy machine does not count. Whoever proposed the change never reports its result.
 - **Every proposal and outcome is journaled**, each line chained to the one before by hash and
   signed. `jm evolve list` shows it; `jm evolve verify` detects edits.
 - A policy change keeps the previous file as `policy.json.bak`.

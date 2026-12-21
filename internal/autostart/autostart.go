@@ -25,9 +25,15 @@ import (
 
 // Entry is one way of starting the service at sign-in.
 type Entry struct {
-	Kind    string     `json:"kind"`
-	File    string     `json:"file"`    // the one file this launcher needs
-	Content string     `json:"content"` // what goes in it
+	Kind    string `json:"kind"`
+	File    string `json:"file"`    // the one file this launcher needs
+	Content string `json:"content"` // what goes in it
+	// CopyFrom, when set, replaces Content: File is a copy of this program (a compiled launcher
+	// the operator built), not a text file.
+	CopyFrom string `json:"copy_from,omitempty"`
+	// Stale lists this launcher's other possible files, removed on install and uninstall so a
+	// switch between the script and the compiled launcher never leaves two starters behind.
+	Stale   []string   `json:"stale,omitempty"`
 	Start   []string   `json:"start"`   // starts the service now, the same way sign-in will
 	Disable [][]string `json:"disable"` // run before the file is removed
 	Note    string     `json:"note"`
@@ -38,6 +44,7 @@ type Env struct {
 	Getenv   func(string) string
 	LookPath func(string) (string, error)
 	IsDir    func(string) bool
+	IsFile   func(string) bool
 	HomeDir  string
 	Config   string // os.UserConfigDir()
 }
@@ -47,7 +54,8 @@ func Real() Env {
 	home, _ := os.UserHomeDir()
 	cfg, _ := os.UserConfigDir()
 	return Env{Getenv: os.Getenv, LookPath: exec.LookPath, HomeDir: home, Config: cfg,
-		IsDir: func(p string) bool { st, err := os.Stat(p); return err == nil && st.IsDir() }}
+		IsDir:  func(p string) bool { st, err := os.Stat(p); return err == nil && st.IsDir() },
+		IsFile: func(p string) bool { st, err := os.Stat(p); return err == nil && st.Mode().IsRegular() }}
 }
 
 // Detect returns the launchers available here, best first. exe is the service binary and jmHome
@@ -56,10 +64,20 @@ func Detect(e Env, exe, jmHome string) []Entry {
 	var out []Entry
 	if appdata := e.Getenv("APPDATA"); appdata != "" {
 		startup := filepath.Join(appdata, "Microsoft", "Windows", "Start Menu", "Programs", "Startup")
-		if ws, err := e.LookPath("wscript"); err == nil && e.IsDir(startup) {
-			file := filepath.Join(startup, "junkmaxxer.vbs")
-			out = append(out, Entry{Kind: "windows-startup", File: file, Content: vbs(exe, jmHome),
-				Start: []string{ws, "//B", "//Nologo", file},
+		script := filepath.Join(startup, "junkmaxxer.vbs")
+		program := filepath.Join(startup, "junkmaxxer-launch.exe")
+		// A compiled launcher beside the service binary is preferred over the script: nothing to
+		// interpret, and no dependence on Windows Script Host. The operator builds it (it is not
+		// part of this Go module); it finds the default home by itself, so it is used only when
+		// JM_HOME was not set explicitly.
+		native := filepath.Join(filepath.Dir(exe), "jm-launch.exe")
+		if e.IsDir(startup) && jmHome == "" && e.IsFile != nil && e.IsFile(native) {
+			out = append(out, Entry{Kind: "windows-startup", File: program, CopyFrom: native, Stale: []string{script},
+				Start: []string{program},
+				Note:  "a compiled launcher in your Startup folder that starts the service with no window at sign-in"})
+		} else if ws, err := e.LookPath("wscript"); err == nil && e.IsDir(startup) {
+			out = append(out, Entry{Kind: "windows-startup", File: script, Content: vbs(exe, jmHome), Stale: []string{program},
+				Start: []string{ws, "//B", "//Nologo", script},
 				Note:  "a script in your Startup folder that starts the service hidden (no window) at sign-in"})
 		}
 	}

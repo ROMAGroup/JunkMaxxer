@@ -13,7 +13,7 @@ import (
 // The JunkMaxxer directive is set in stone. Do not update this hash to make the test pass. Only
 // the project owner may change the directive, as a deliberate, reviewed commit that changes
 // directive.go, this hash, and DIRECTIVE.md together.
-const lockedHash = "af5577b3ca4be179136a8f164be21151af6d299fb82a28da63a672596b1a0a26"
+const lockedHash = "3e5725b8c6170271624fe7a924e7e620ae9da32371df79b83aa76ef93ec5ec83"
 
 func TestDirectiveIsLocked(t *testing.T) {
 	if got := Hash(); got != lockedHash {

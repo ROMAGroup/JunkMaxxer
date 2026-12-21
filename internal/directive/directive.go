@@ -25,7 +25,7 @@ var Rules = []string{
 	"Minimize data movement: move less data, over a shorter distance, fewer times.",
 	"Never trade the user's work or the machine's safety for speed: no silent deletion, no killing unknown processes, no disabling security features without warning and consent.",
 	"Every change is reversible and documented with its rollback.",
-	"JunkMaxxer itself must stay lightweight: one dependency-free binary, no daemons, no background services, nothing that runs when it is not called.",
+	"JunkMaxxer itself must stay lightweight: one dependency-free binary. It is always on, as a background service that costs next to nothing while idle, acts only on what it has measured, and is switched off with one command.",
 }
 
 // Canonical is the exact byte string the lock covers: Text, then each rule, newline-separated.

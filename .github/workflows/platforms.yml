@@ -71,3 +71,104 @@ jobs:
         with:
           go-version: stable
       - run: go run ./tools/dist
+
+  # Isolation between the judged and the judge, against a real container engine. This job is the
+  # only place container mode runs: it was written on a machine with no engine. See JUDGE.md.
+  # The images are named here, at job level, as plain text (the runner context is not available
+  # in a job-level env block; paths use $RUNNER_TEMP inside the steps instead).
+  container:
+    name: judged code in a real container
+    runs-on: ubuntu-latest
+    env:
+      JM_TEST_CONTAINER_IMAGE: alpine:3.20
+      JM_TEST_CONTAINER_GO_IMAGE: golang:1.24-alpine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      # The sandbox never pulls an image (--pull=never), so the job does.
+      - run: docker pull "$JM_TEST_CONTAINER_IMAGE"
+      - run: docker pull "$JM_TEST_CONTAINER_GO_IMAGE"
+      # Mounts, read-only, no network, no home, no host environment; a timed run; and the gate's
+      # Go checks through the spool with the repository mounted read-only.
+      - run: go test -count=1 -v -run Container ./internal/sandbox/ ./internal/judge/
+      - name: jm box
+        shell: bash
+        run: |
+          set -eux
+          export JM_HOME="$RUNNER_TEMP/jm-home"
+          jm="$RUNNER_TEMP/jm-ci"
+          work="$RUNNER_TEMP/box-work"
+          mkdir -p "$work"
+          go build -o "$jm" ./cmd/jm
+          "$jm" judge set -image "$JM_TEST_CONTAINER_IMAGE" -spool "$RUNNER_TEMP/jm-spool"
+          "$jm" judge status
+          "$jm" box -dir "$work" -print -- echo ok
+          test "$("$jm" box -dir "$work" -- echo ok)" = ok
+          # Inside the box: the spool is there, the judge's home and settings are not, and there
+          # is no network.
+          "$jm" box -dir "$work" -- sh -c 'test -d "$JM_SPOOL/requests" && test -z "${JM_HOME:-}" && test "$(ls /sys/class/net)" = lo && ! ls -d /jm/*home* 2>/dev/null'
+      - name: a boxed client is judged in a container, and the result verifies
+        shell: bash
+        run: |
+          set -eux
+          export JM_HOME="$RUNNER_TEMP/jm-home"
+          jm="$RUNNER_TEMP/jm-ci"
+          work="$RUNNER_TEMP/box-work"
+          mkdir -p "$work/repo"
+          printf 'module fixture\n\ngo 1.22\n' > "$work/repo/go.mod"
+          printf 'package fixture\n\nfunc Add(a, b int) int { return a + b }\n' > "$work/repo/add.go"
+          printf 'package fixture\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 2) != 4 {\n\t\tt.Fatal("wrong")\n\t}\n}\n' > "$work/repo/add_test.go"
+          # The client that runs inside the box. Static, because the image is not this runner's
+          # distribution.
+          CGO_ENABLED=0 go build -o "$work/jm-client" ./cmd/jm
+          "$jm" judge set -mode container -image "$JM_TEST_CONTAINER_GO_IMAGE"
+          # The boxed client has no JM_HOME and knows only container paths. It writes a request.
+          "$jm" box -dir "$work" -- ./jm-client judge submit check -dir repo -wait 0
+          # The judge, outside, runs the checks in a container of its own and signs the result.
+          "$jm" judge once > "$RUNNER_TEMP/once.txt"
+          cat "$RUNNER_TEMP/once.txt"
+          grep -Eq 'PASS +go vet' "$RUNNER_TEMP/once.txt"
+          grep -Eq 'PASS +go test' "$RUNNER_TEMP/once.txt"
+          grep -q 'judged commands ran: container' "$RUNNER_TEMP/once.txt"
+          "$jm" judge verify "$RUNNER_TEMP"/jm-spool/results/*.json
+      # Not a pass/fail step: it prints what running judged code in a container costs here, so
+      # the overhead is a measured number and regressions in it are visible in the log.
+      - name: measure what the container costs
+        shell: bash
+        run: |
+          set -eu
+          export JM_HOME="$RUNNER_TEMP/jm-home"
+          jm="$RUNNER_TEMP/jm-ci"
+          work="$RUNNER_TEMP/box-work"
+          ms() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
+          echo "== container start: 5 x (jm box -- true), ms"
+          for i in 1 2 3 4 5; do s=$(date +%s%N); "$jm" box -dir "$work" -- true; ms "$s"; done
+          echo "== jm check on the fixture: direct, then container twice"
+          "$jm" judge set -mode none
+          "$jm" check seal -dir "$work/repo"
+          "$jm" check -dir "$work/repo" | tail -4 || true
+          "$jm" judge set -mode container -image "$JM_TEST_CONTAINER_GO_IMAGE"
+          "$jm" check -dir "$work/repo" | tail -4 || true
+          "$jm" check -dir "$work/repo" | tail -4 || true
+          echo "== jm lab try: direct, then container"
+          for d in app app-fast; do
+            mkdir -p "$work/$d"
+            printf 'module app\n\ngo 1.22\n' > "$work/$d/go.mod"
+          done
+          prog() { printf 'package main\n\nimport "fmt"\n\nfunc main() {\n\tx := uint64(1)\n\tfor i := 0; i < %s; i++ {\n\t\tx = x*6364136223846793005 + 1442695040888963407\n\t}\n\tfmt.Println(x != 0)\n}\n' "$1"; }
+          prog 600000000 > "$work/app/main.go"
+          prog 300000000 > "$work/app-fast/main.go"
+          "$jm" lab add -name app -dir "$work/app" -build "go build -o app ." -- ./app
+          "$jm" judge set -mode none
+          "$jm" lab try app -label direct -dir "$work/app-fast" || true
+          "$jm" judge set -mode container -image "$JM_TEST_CONTAINER_GO_IMAGE"
+          "$jm" lab try app -label contained -dir "$work/app-fast" || true
+          echo "== after jm judge warm: check twice, lab once"
+          "$jm" judge warm -from "$JM_TEST_CONTAINER_GO_IMAGE" -apply 2>&1 | tail -3
+          "$jm" check -dir "$work/repo" | tail -4 || true
+          "$jm" check -dir "$work/repo" | tail -4 || true
+          "$jm" lab try app -label contained-warm -dir "$work/app-fast" || true
+          test -z "$(docker ps -q --filter name=jm-)" || { echo "a jm container was left running"; docker ps; exit 1; }
+

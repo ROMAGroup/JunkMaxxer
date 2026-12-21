@@ -486,11 +486,17 @@ func phaseOversub(c *runCtx, units, govJobs, rawJobs int) (any, []string, error)
 	if gov.WallSec > 0 { // a coarse clock can time a tiny run as zero
 		res.RawVsGovPct = 100 * (res.Raw.WallSec - gov.WallSec) / gov.WallSec
 	}
-	res.GovernedWins = res.RawVsGovPct > 0
-	if res.GovernedWins {
+	// Each side is one run, so a small gap proves nothing: thrash shows up as a multiple, not as
+	// a few percent. Within 15% either way is reported as no measurable difference.
+	const oneRunNoise = 15
+	res.GovernedWins = res.RawVsGovPct > oneRunNoise
+	switch {
+	case res.GovernedWins:
 		notes = append(notes, fmt.Sprintf("governed (%d jobs) took %.1fs, ungoverned (%d jobs) %.1fs: ungoverned was %.0f%% slower", govJobs, gov.WallSec, rawJobs, res.Raw.WallSec, res.RawVsGovPct))
-	} else {
+	case res.RawVsGovPct < -oneRunNoise:
 		notes = append(notes, fmt.Sprintf("governed (%d jobs) took %.1fs, ungoverned (%d jobs) %.1fs: ungoverned was %.0f%% faster. %d MB fit in RAM, so nothing thrashed and the extra jobs were pure gain. On this machine the RAM budget (or -per-job-mb) can be raised for jobs of this size", govJobs, gov.WallSec, rawJobs, res.Raw.WallSec, -res.RawVsGovPct, res.Raw.PeakMB))
+	default:
+		notes = append(notes, fmt.Sprintf("governed (%d jobs) took %.1fs, ungoverned (%d jobs) %.1fs: no measurable difference (%+.0f%%, and each side is a single run). Nothing thrashed at these sizes on this machine", govJobs, gov.WallSec, rawJobs, res.Raw.WallSec, res.RawVsGovPct))
 	}
 	return res, notes, nil
 }

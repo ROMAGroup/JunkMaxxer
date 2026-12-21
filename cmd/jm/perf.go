@@ -365,7 +365,7 @@ func benchShow(args []string) error {
 		return printJSON(map[string]any{"name": fs.Arg(0), "groups": groups, "corrupt_lines": bad})
 	}
 	fmt.Printf("benchmark %s: %d run(s), %d label(s)\n", fs.Arg(0), len(recs), len(groups))
-	fmt.Printf("%-14s %4s %4s %9s %8s %8s %8s %5s %9s\n", "label", "runs", "fail", "median_s", "min_s", "max_s", "cpu/wall", "jobs", "vs_first")
+	fmt.Printf("%-14s %4s %4s %9s %8s %8s %8s %5s %9s  %s\n", "label", "runs", "fail", "median_s", "min_s", "max_s", "cpu/wall", "jobs", "vs_first", "verdict")
 	for _, g := range groups {
 		jobs := "raw"
 		if g.Governed {
@@ -378,7 +378,16 @@ func benchShow(args []string) error {
 		case g.Baseline:
 			vs = "baseline"
 		}
-		fmt.Printf("%-14s %4d %4d %9.2f %8.2f %8.2f %8.2f %5s %9s\n", trunc(g.Label, 14), g.Runs, g.Failed, g.MedianWall, g.MinWall, g.MaxWall, g.MedianCPU, jobs, vs)
+		verdict := ""
+		switch g.Verdict {
+		case "faster", "slower":
+			verdict = fmt.Sprintf("%s (p=%.3f, %+.1f%% to %+.1f%%)", strings.ToUpper(g.Verdict), g.P, g.LowPct, g.HighPct)
+		case "equivalent":
+			verdict = fmt.Sprintf("same within %.0f%%", bench.MarginPct)
+		case "undecided":
+			verdict = fmt.Sprintf("cannot tell (p=%.2f): more runs needed", g.P)
+		}
+		fmt.Printf("%-14s %4d %4d %9.2f %8.2f %8.2f %8.2f %5s %9s  %s\n", trunc(g.Label, 14), g.Runs, g.Failed, g.MedianWall, g.MinWall, g.MaxWall, g.MedianCPU, jobs, vs, verdict)
 	}
 	var noisy []string
 	for _, g := range groups {
@@ -387,7 +396,7 @@ func benchShow(args []string) error {
 		}
 	}
 	if len(noisy) > 0 {
-		fmt.Printf("noise: %s had <3 passing runs or >20%% spread; differences that small are not evidence. Add runs (-n) or -warmup.\n", strings.Join(noisy, ", "))
+		fmt.Printf("noise: %s had <3 passing runs or >20%% spread. Go by the verdict column, not by vs_first: a label needs about 5 runs before a real difference can be told from noise (jm bench -n 5).\n", strings.Join(noisy, ", "))
 	}
 	if bad > 0 {
 		fmt.Printf("warning: %d corrupt ledger line(s) skipped\n", bad)

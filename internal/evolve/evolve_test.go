@@ -132,12 +132,33 @@ func TestThrottleAppliesAndExpires(t *testing.T) {
 }
 
 // measure returns canned canary times: the first call is "before", the second "after".
-func measure(ms ...int64) func() (int64, bool) {
+// Each "measurement" is five runs with a little jitter around the given time.
+func measure(ms ...int64) func() ([]float64, bool) {
 	i := 0
-	return func() (int64, bool) {
-		v := ms[i]
+	return func() ([]float64, bool) {
+		v := float64(ms[i])
 		i++
-		return v, v > 0
+		return []float64{v, v * 1.004, v * 0.997, v * 1.002, v * 0.999}, v > 0
+	}
+}
+
+func TestALuckyCanaryIsNotKept(t *testing.T) {
+	home, st := setup(t)
+	calls := 0
+	// Typical run 20% faster afterwards, but the runs overlap so much that chance explains it.
+	noisy := func() ([]float64, bool) {
+		calls++
+		if calls == 1 {
+			return []float64{10000, 6000, 14000, 9000, 15000}, true
+		}
+		return []float64{8000, 13000, 5500, 14500, 7000}, true
+	}
+	e, err := Apply(Env{Home: home, Auto: true, Measure: noisy}, Proposal{Finding: "x", Action: act(SetCacheReserve, "mb", 2048)}, st, false)
+	if err != nil || e.Status != RolledBack || e.P <= Alpha || !strings.Contains(e.Detail, "chance") {
+		t.Fatalf("%+v %v", e, err)
+	}
+	if p, _ := policy.Load(home); p.CacheReserveMB != 0 {
+		t.Fatal("a change kept on luck")
 	}
 }
 

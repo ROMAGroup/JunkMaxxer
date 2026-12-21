@@ -37,6 +37,7 @@ import (
 	"junkmaxxer/internal/directive"
 	"junkmaxxer/internal/policy"
 	"junkmaxxer/internal/rules"
+	"junkmaxxer/internal/stats"
 	"junkmaxxer/internal/store"
 	"junkmaxxer/internal/watch"
 )
@@ -60,6 +61,10 @@ const (
 
 // MinGainPct is how much faster the canary must be for a change to be kept.
 const MinGainPct = 5
+
+// Alpha is the chance accepted of keeping a change that did nothing because the canary's runs
+// happened to fall well.
+const Alpha = 0.05
 
 // Cooldown is how long a finding is left alone after something was proposed for it.
 const Cooldown = 6 * time.Hour
@@ -342,16 +347,17 @@ type Entry struct {
 	Detail   string    `json:"detail,omitempty"`
 	BeforeMs int64     `json:"before_ms,omitempty"`
 	AfterMs  int64     `json:"after_ms,omitempty"`
-	Prev     string    `json:"prev"` // SHA-256 of the previous line; "" for the first
-	MAC      string    `json:"mac"`  // HMAC-SHA256 of this entry without the mac field
+	P        float64   `json:"p,omitempty"` // chance of a difference this large if the change did nothing
+	Prev     string    `json:"prev"`        // SHA-256 of the previous line; "" for the first
+	MAC      string    `json:"mac"`         // HMAC-SHA256 of this entry without the mac field
 }
 
-// Env is what Apply needs from outside. Measure times the canary once (median of its runs), in
+// Env is what Apply needs from outside. Measure times the canary and returns every run, in
 // milliseconds; nil means no canary is configured.
 type Env struct {
 	Home    string
 	Auto    bool // the service may apply self/measured/canary classes on its own
-	Measure func() (ms int64, ok bool)
+	Measure func() (ms []float64, ok bool)
 }
 
 func journalPath(home string) string { return filepath.Join(home, "evolve", "journal.jsonl") }
@@ -509,13 +515,14 @@ func Apply(env Env, p Proposal, st State, force bool) (Entry, error) {
 		return record(env.Home, e)
 	}
 
+	var before []float64
 	if class == ClassCanary && env.Measure != nil {
-		before, ok := env.Measure()
-		if !ok {
+		var ok bool
+		if before, ok = env.Measure(); !ok || len(before) == 0 {
 			e.Status, e.Detail = Failed, "the canary command failed before the change, so there is nothing to compare against"
 			return record(env.Home, e)
 		}
-		e.BeforeMs = before
+		e.BeforeMs = max(int64(stats.Median(before)), 1)
 	}
 	undo, err := do(env.Home, p.Action, st)
 	if err != nil {
@@ -527,15 +534,28 @@ func Apply(env Env, p Proposal, st State, force bool) (Entry, error) {
 		return record(env.Home, e)
 	}
 	after, ok := env.Measure()
-	e.AfterMs = after
-	if ok && rules.Keep(e.BeforeMs, after, MinGainPct) {
+	// Two conditions, both needed. rules.Keep is the proved one (the typical run must be at least
+	// MinGainPct faster). The statistical test is the one that stops a lucky set of runs on a
+	// noisy machine from passing it: the difference must be larger than relabelling the same
+	// runs at random would produce more than Alpha of the time.
+	var o stats.Outcome
+	if ok && len(after) > 0 {
+		e.AfterMs = max(int64(stats.Median(after)), 1)
+		o = stats.Compare(before, after, Alpha, 0)
+		e.P = o.P
+	}
+	if ok && rules.Keep(e.BeforeMs, e.AfterMs, MinGainPct) && o.Verdict == stats.Faster {
 		e.Status = Kept
 		return record(env.Home, e)
 	}
 	e.Status = RolledBack
-	e.Detail = fmt.Sprintf("the canary was not at least %d%% faster", MinGainPct)
-	if !ok {
+	switch {
+	case !ok || len(after) == 0:
 		e.Detail = "the canary command failed after the change"
+	case !rules.Keep(e.BeforeMs, e.AfterMs, MinGainPct):
+		e.Detail = fmt.Sprintf("the canary was not at least %d%% faster", MinGainPct)
+	default:
+		e.Detail = fmt.Sprintf("the canary's typical run was faster, but with %d run(s) a side that could be chance (p=%.2f, needs %.2f or less)", min(len(before), len(after)), o.P, Alpha)
 	}
 	if uerr := undo(); uerr != nil {
 		e.Status, e.Detail = Failed, "could not put the previous setting back: "+uerr.Error()

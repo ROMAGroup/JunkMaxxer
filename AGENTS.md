@@ -47,6 +47,14 @@ This repo is primarily a playbook + operating instructions. Treat performance as
 - Never make a check pass by changing the check. Do not edit, skip or delete tests; do not close a proof with `sorry`, add an `axiom`, or weaken a theorem's statement; do not edit `proofs/vectors.jsonl` by hand. The test and proof files are sealed, so such edits fail the gate anyway. If a test or theorem is wrong, say so and leave the change to the operator.
 - `jm check seal` and `jm check vectors` are operator commands. An agent does not run them.
 
+### Knowing the machine's state
+- Over MCP, call `jm_report` and pass back the cursor it returned last time: an unchanged machine answers in a few bytes. Its format is columnar and terse on purpose; the legend is in the tool's description.
+
+### Optimizing a program
+- Read its profile first: `jm lab profile N` (MCP: `jm_lab_profile`). Attack the inefficiency it measured, by its mechanism.
+- Change a **copy** of the program, never the target's own folder, and have the lab judge it: `jm lab try N -label L -dir <copy>` (MCP: `jm_lab_try`). Report the lab's verdict, not a timing of your own. `no-difference` and `broken` are results too.
+- Work shared between agents goes through the queue (`jm_queue_claim` / `jm_queue_done`), not through messages back and forth. See `LAB.md`.
+
 ### The background service
 - `jm daemon status` shows what the service has measured and found on this machine. `jm evolve list` shows what it proposed or changed. Read these before tuning by hand.
 - Do not switch the service, the agent or automatic changes on or off, and do not install or remove the service, unless the operator asks. See `SERVICE.md`.
@@ -80,6 +88,9 @@ This repo is primarily a playbook + operating instructions. Treat performance as
 - `WORKSTATION_PLAYBOOK.md` — practical tuning and triage steps.
 - `BASELINE.md` — template for recording machine specs and measurements.
 - `HARDWARE_TEST.md` — runbook for the full hardware test (`jm hwtest`). Operator-run: its pressure phases make the machine stutter, so an agent prints the plan and asks before adding `-run -allow-pressure`.
+- `REPORT.md` — `jm report`: the dashboard, the HTML page and the compact form for agents (MCP: `jm_report`).
+- `JUDGE.md` — keeping judged code and agents away from the signing key: container mode, the spool, `jm box`.
+- `LAB.md` — profiling programs and judging optimizations (`jm lab`).
 - `SERVICE.md` — the always-on background service, its switches, corrections and agent.
 - `proofs/` — Lean proofs about the decision core (`proofs/README.md`).
 - `ARCHITECTURE.md` — how the `jm` toolkit works and where its limits are.

@@ -27,8 +27,10 @@ const usage = `jm: JunkMaxxer toolkit
   ` + directive.Text + `
 
 Start here
+  jm setup -ram-gb N [-apply]                 one command for a new machine: measure it, write the policy, start the service
   jm directive [-json]                        the directive (set in stone) and its rules
   jm policy init -ram-mb N -scratch-gb N      declare this machine's budgets (also: show, set, example)
+  jm report [-html | -agent | -json]          one view of this machine: dashboard, a web page, or a compact form for a model
   jm context                                  everything an agent needs: directive, policy, device, how to work here
 
 Always on
@@ -37,6 +39,17 @@ Always on
   jm agent on|off|status|test|set ...         the agent's own switch; -provider subscription (a signed-in CLI) or api (a key)
   jm evolve list|verify|auto on|off|canary    what the service found and changed; the canary command judges changes
   jm check [-strict] | seal | verify          vet + tests + proofs together, cheat-resistant, with a signed receipt
+
+Optimize a program for this hardware
+  jm lab add -name N -dir D -- <workload>     define a target: any program and a command that exercises it
+  jm lab profile N                            a few runs; lists its inefficiencies here, with mechanisms and what to try
+  jm lab try N -label L [-dir COPY] [-env K=V]  judge one change against the baseline in as few runs as an honest answer needs
+  jm lab plan N | history N | list            queue hypotheses for other agents; past verdicts (signed)
+
+Keep the judged away from the judge
+  jm judge set -mode container -image I       run judged code (checks, lab runs) in a container; -mode none runs it directly
+  jm judge serve | submit | verify | status   a file spool: agents ask for a verdict without being able to read the key
+  jm box [-net] -- <agent command>            run an agent in a container that cannot see JunkMaxxer's home
 
 Run builds and tests
   jm exec [flags] -- <cmd> ...                governed run: capped jobs, full log to a file, tail + diagnosis
@@ -105,6 +118,11 @@ func main() {
 		"daemon":        cmdDaemon,
 		"evolve":        cmdEvolve,
 		"check":         cmdCheck,
+		"lab":           cmdLab,
+		"setup":         cmdSetup,
+		"report":        cmdReport,
+		"judge":         cmdJudge,
+		"box":           cmdBox,
 	}
 	if len(os.Args) < 2 || cmds[os.Args[1]] == nil {
 		fmt.Fprint(os.Stderr, usage)

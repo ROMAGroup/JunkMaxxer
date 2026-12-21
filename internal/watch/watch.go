@@ -214,9 +214,14 @@ func detectMachine(hist []Sample) []Finding {
 		fs = append(fs, s.FsyncMs)
 	}
 	cpuBase, fsBase := median(cpu), median(fs)
+	// The fixed threshold (rules.Slow, the proved one) is necessary but not enough on a machine
+	// whose normal readings already swing widely: there, "below 70%" happens by chance. So a
+	// reading must also be lower than anything in this machine's own history. Three in a row
+	// below every earlier reading is not something ordinary scatter produces.
+	cpuFloor := slices.Min(cpu)
 	allSlow, allLate := true, true
 	for _, s := range recent {
-		allSlow = allSlow && rules.Slow(int64(s.CPUMBs*1000), int64(cpuBase*1000), slowPct)
+		allSlow = allSlow && s.CPUMBs < cpuFloor && rules.Slow(int64(s.CPUMBs*1000), int64(cpuBase*1000), slowPct)
 		allLate = allLate && s.FsyncMs > fsBase*fsyncFactor && s.FsyncMs >= fsyncFloorMs
 	}
 	last := recent[len(recent)-1]
@@ -269,8 +274,8 @@ func detectPolicy(in Inputs) []Finding {
 		}
 		if len(names) > 0 {
 			out = append(out, Finding{Kind: "cache-unreserved", Severity: "info",
-				Summary: "tools that keep resident caches are installed (" + strings.Join(names, ", ") + ") but cache_reserve_mb is 0",
-				Cause:   "a running build daemon or VM holds RAM that jobs are also being planned into; see jm cache",
+				Summary: "commands of tools that keep resident caches are on PATH (" + strings.Join(names, ", ") + ") and cache_reserve_mb is 0",
+				Cause:   "if one of them is running, its daemon or VM holds RAM that jobs are also being planned into. A command on PATH does not prove the tool is set up or running (Windows ships a wsl command with no WSL installed); jm cache shows how to check each",
 				Data:    map[string]any{"tools": names}})
 		}
 	}

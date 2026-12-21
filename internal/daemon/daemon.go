@@ -120,7 +120,7 @@ type Deps struct {
 	Sleep    func(context.Context, time.Duration)
 	Measure  func(home string) (watch.Sample, error)
 	NewAgent func(control.Agent) (agent.Client, error)
-	Canary   func(home string, c control.Canary) func() (int64, bool)
+	Canary   func(home string, c control.Canary) func() ([]float64, bool)
 	Log      io.Writer
 }
 
@@ -142,33 +142,32 @@ func Real(log io.Writer) Deps {
 }
 
 // canary times the operator's benchmark command the way jm exec would run it (governed), and
-// returns the median of its runs in milliseconds. Any failing run makes the measurement fail.
-func canary(home string, c control.Canary) func() (int64, bool) {
+// returns every run's time in milliseconds. Any failing run makes the measurement fail.
+func canary(home string, c control.Canary) func() ([]float64, bool) {
 	if len(c.Argv) == 0 {
 		return nil
 	}
-	return func() (int64, bool) {
+	return func() ([]float64, bool) {
 		var pol *policy.Policy
 		p, perr := policy.Load(home)
 		if perr == nil {
 			pol = &p
 		}
 		env := govern.Build(pol, perr, govern.Options{PerJobMB: govern.DefaultPerJobMB}, os.Environ()).Env()
-		var ms []int64
+		var ms []float64
 		for range c.Runs {
 			id, err := store.RandHex(4)
 			if err != nil {
-				return 0, false
+				return nil, false
 			}
 			r, err := meter.Run(c.Argv, meter.Options{Dir: c.Dir, Env: env, Timeout: 20 * time.Minute,
 				LogPath: filepath.Join(watch.LogDir(), "canary-"+id+".log")})
 			if err != nil || r.ExitCode != 0 || r.TimedOut {
-				return 0, false
+				return nil, false
 			}
-			ms = append(ms, max(int64(r.WallSec*1000), 1))
+			ms = append(ms, max(r.WallSec*1000, 1))
 		}
-		slices.Sort(ms)
-		return ms[len(ms)/2], true
+		return ms, true
 	}
 }
 

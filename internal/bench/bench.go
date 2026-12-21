@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"junkmaxxer/internal/stats"
 	"junkmaxxer/internal/store"
 )
 
@@ -138,7 +139,20 @@ type Group struct {
 	VsFirstPct   float64 `json:"vs_first_pct"`       // median wall change vs the baseline label; negative = faster
 	SpreadPct    float64 `json:"spread_pct"`         // (max-min)/median: run-to-run noise
 	NoiseWarning bool    `json:"noise_warning,omitempty"`
+	// The statistical comparison with the baseline label (internal/stats), for labels that have
+	// one. Verdict is faster, slower, equivalent or undecided; VsFirstPct alone is not evidence.
+	Verdict   string  `json:"verdict,omitempty"`
+	P         float64 `json:"p,omitempty"`
+	EffectPct float64 `json:"effect_pct,omitempty"` // on the robust statistic; negative = faster
+	LowPct    float64 `json:"low_pct,omitempty"`
+	HighPct   float64 `json:"high_pct,omitempty"`
 }
+
+// Alpha and MarginPct are the error rate and the "same speed" margin used when labels are compared.
+const (
+	Alpha     = 0.05
+	MarginPct = 2.0
+)
 
 // Summarize groups records by label in first-seen order. Failed runs (non-zero exit) are counted
 // but excluded from timings: a fast failure is not a speedup.
@@ -165,6 +179,7 @@ func Summarize(recs []Record) []Group {
 	}
 	out := make([]Group, 0, len(order))
 	var base float64
+	var baseWalls []float64
 	haveBase := false
 	for _, l := range order {
 		g := groups[l]
@@ -179,15 +194,24 @@ func Summarize(recs []Record) []Group {
 			// The baseline is the first label that has a passing run. A first label whose runs all
 			// failed has no time to compare against.
 			if !haveBase {
-				base, haveBase, g.Baseline = g.MedianWall, true, true
+				base, haveBase, g.Baseline, baseWalls = g.MedianWall, true, true, w
 			} else if base > 0 {
 				g.VsFirstPct = 100 * (g.MedianWall - base) / base
+				// The newest runs of each label, capped: the test's cost grows with the sample,
+				// and a ledger appended to for months must not make every summary (the service
+				// reads these each cycle) slow.
+				o := stats.Compare(tail(baseWalls, compareRuns), tail(w, compareRuns), Alpha, MarginPct)
+				g.Verdict, g.P, g.EffectPct, g.LowPct, g.HighPct = o.Verdict, o.P, o.EffectPct, o.LowPct, o.HighPct
 			}
 		}
 		out = append(out, *g)
 	}
 	return out
 }
+
+const compareRuns = 30
+
+func tail(v []float64, n int) []float64 { return v[max(0, len(v)-n):] }
 
 // Median of a non-empty sample.
 func Median(v []float64) float64 {
