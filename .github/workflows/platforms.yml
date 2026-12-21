@@ -165,4 +165,10 @@ jobs:
           "$jm" lab try app -label direct -dir "$work/app-fast" || true
           "$jm" judge set -mode container -image "$JM_TEST_CONTAINER_GO_IMAGE"
           "$jm" lab try app -label contained -dir "$work/app-fast" || true
+          echo "== after jm judge warm: check twice, lab once"
+          "$jm" judge warm -from "$JM_TEST_CONTAINER_GO_IMAGE" -apply 2>&1 | tail -3
+          "$jm" check -dir "$work/repo" | tail -4 || true
+          "$jm" check -dir "$work/repo" | tail -4 || true
+          "$jm" lab try app -label contained-warm -dir "$work/app-fast" || true
+          test -z "$(docker ps -q --filter name=jm-)" || { echo "a jm container was left running"; docker ps; exit 1; }
 

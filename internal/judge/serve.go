@@ -250,7 +250,7 @@ func (j Judge) judge(ctx context.Context, res *Result, req Request, dir string) 
 		case j.LabRun != nil:
 			l.Run = j.LabRun
 		case sb.Contained():
-			l.Run = LabRunner(*sb)
+			Contain(&l, *sb)
 		}
 		if sb.Contained() {
 			// The lab reuses recent baseline timings, and its record of them does not say where

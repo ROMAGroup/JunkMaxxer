@@ -58,6 +58,8 @@ func cmdJudge(args []string) error {
 		return judgeStatus(home)
 	case "set":
 		return judgeSet(home, args[1:])
+	case "warm":
+		return judgeWarm(home, args[1:])
 	case "serve", "once":
 		fs := flag.NewFlagSet("judge "+args[0], flag.ContinueOnError)
 		poll := fs.Duration("poll", 2*time.Second, "how often to look for new requests")
@@ -461,4 +463,56 @@ func cmdBox(args []string) error {
 		return exitCode(exit.ExitCode())
 	}
 	return err
+}
+
+// judgeWarm builds an image that already contains what every check would otherwise rebuild (the
+// compiled standard library and vet's facts, for Go), and makes it the judge's image.
+func judgeWarm(home string, args []string) error {
+	fs := flag.NewFlagSet("judge warm", flag.ContinueOnError)
+	from := fs.String("from", "", "image to start from (default: the one set now, or the one it was warmed from)")
+	var extra multi
+	fs.Var(&extra, "run", "an extra shell command to run in the image, for example fetching dependencies (repeatable)")
+	apply := fs.Bool("apply", false, "build it and switch to it (without this, only the plan is printed)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	sb, err := sandbox.Open(home)
+	if err != nil {
+		return err
+	}
+	base := *from
+	if base == "" {
+		base = sb.Config.WarmedFrom
+	}
+	if base == "" {
+		base = sb.Config.Image
+	}
+	if base == "" {
+		return errors.New("no image to start from: jm judge warm -from IMAGE (an image you have pulled that can build what is judged)")
+	}
+	w, err := sb.WarmImage(base, extra)
+	if err != nil {
+		return err
+	}
+	fmt.Printf("Would build image %s with:\n  %s\nfrom this recipe:\n\n%s\n", w.Tag, strings.Join(w.Argv, " "), indent(w.Dockerfile))
+	fmt.Println("Nothing of what is judged goes into it. A fresh container starts from this image, so each check")
+	fmt.Println("finds the compiled standard library instead of rebuilding it, and cannot alter it for the next.")
+	if !*apply {
+		fmt.Println("\nNothing was changed. Add -apply to build it and use it.")
+		return nil
+	}
+	cmd := exec.Command(w.Argv[0], w.Argv[1:]...)
+	cmd.Stdin = strings.NewReader(w.Dockerfile)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	start := time.Now()
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("the image build failed: %w", err)
+	}
+	cfg := sb.Config
+	cfg.Image, cfg.WarmedFrom = w.Tag, base
+	if err := sandbox.Save(home, cfg); err != nil {
+		return err
+	}
+	fmt.Printf("built %s in %.0fs and switched to it (was %s). Undo: jm judge set -image %s\n", w.Tag, time.Since(start).Seconds(), base, base)
+	return nil
 }

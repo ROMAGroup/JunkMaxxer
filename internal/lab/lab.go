@@ -311,6 +311,9 @@ type Lab struct {
 	// Where names how commands are run when it is not directly on this machine (for example
 	// "container golang:1.24"). A baseline timed one way is never reused for runs made another.
 	Where string
+	// Done, when set, is called at the end of each experiment or profile, to release whatever
+	// the runner kept open for it (a container session, in container mode).
+	Done func()
 }
 
 // New builds a lab on the real machine.
@@ -337,6 +340,9 @@ func parseEnv(env []string) error {
 
 // Try measures a variant against the target's baseline and records the verdict.
 func (l Lab) Try(t Target, v Variant) (Result, error) {
+	if l.Done != nil {
+		defer l.Done()
+	}
 	start := l.Now()
 	res := Result{Time: start.UTC(), Target: t.Name, Variant: v}
 	if !store.ValidName(v.Label) {
@@ -615,6 +621,9 @@ var oneThread = []string{"GOMAXPROCS=1", "OMP_NUM_THREADS=1", "OPENBLAS_NUM_THRE
 
 // ProfileTarget runs the workload about seven times and lists what it wastes.
 func (l Lab) ProfileTarget(t Target) (Profile, error) {
+	if l.Done != nil {
+		defer l.Done()
+	}
 	p := Profile{Time: l.Now().UTC(), Target: t.Name, CPUs: runtime.NumCPU()}
 	timeout := time.Duration(t.TimeoutSec) * time.Second
 	one := func(env []string) (Sample, error) {

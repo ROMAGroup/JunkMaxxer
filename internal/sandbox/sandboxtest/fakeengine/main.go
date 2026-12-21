@@ -40,14 +40,19 @@ func run(args []string) int {
 		}
 	}
 	if len(args) >= 1 && args[0] == "rm" {
+		_ = os.Remove(statePath(args[len(args)-1]))
 		return 0
 	}
+	if len(args) >= 1 && args[0] == "exec" {
+		return execIn(args[1:])
+	}
 	if len(args) == 0 || args[0] != "run" {
-		return fail("only run and rm are understood")
+		return fail("only run, exec and rm are understood")
 	}
 	binds := map[string]string{} // container path -> host path
-	var workdir string
+	var workdir, name string
 	var env []string
+	detached := false
 	i := 1
 loop:
 	for ; i < len(args); i++ {
@@ -60,7 +65,11 @@ loop:
 		}
 		switch a {
 		case "--rm", "--pull=never", "-i", "-t":
-		case "--name", "--network", "--memory", "--memory-swap", "--cpus", "--user":
+		case "-d":
+			detached = true
+		case "--name":
+			name = value()
+		case "--network", "--memory", "--memory-swap", "--cpus", "--user":
 			value()
 		case "-v":
 			v := strings.TrimSuffix(value(), ":ro")
@@ -87,6 +96,55 @@ loop:
 	if image == "absent" {
 		return fail("image %q is not present and --pull=never was given", image)
 	}
+	if detached {
+		// A session: remember its mounts for later exec calls, start nothing.
+		b, _ := json.Marshal(binds)
+		if err := os.WriteFile(statePath(name), b, 0o600); err != nil {
+			return fail("%v", err)
+		}
+		fmt.Println(name)
+		return 0
+	}
+	return runOnHost(binds, workdir, env, argv)
+}
+
+// statePath is where a detached "container" keeps its mount table.
+func statePath(name string) string {
+	return filepath.Join(os.TempDir(), "fakeengine-"+filepath.Base(name)+".json")
+}
+
+func execIn(args []string) int {
+	var workdir string
+	var env []string
+	i := 0
+	for ; i < len(args); i++ {
+		switch args[i] {
+		case "-w":
+			i++
+			workdir = args[i]
+			continue
+		case "-e":
+			i++
+			env = append(env, args[i])
+			continue
+		}
+		break
+	}
+	if i >= len(args)-1 {
+		return fail("exec: no container or no command")
+	}
+	b, err := os.ReadFile(statePath(args[i]))
+	if err != nil {
+		return fail("no such container: %s", args[i])
+	}
+	binds := map[string]string{}
+	if err := json.Unmarshal(b, &binds); err != nil {
+		return fail("%v", err)
+	}
+	return runOnHost(binds, workdir, env, args[i+1:])
+}
+
+func runOnHost(binds map[string]string, workdir string, env, argv []string) int {
 	dir := ""
 	for c, h := range binds {
 		if workdir == c || strings.HasPrefix(workdir, c+"/") {

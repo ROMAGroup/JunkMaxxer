@@ -705,3 +705,30 @@ func TestContainerIsolation(t *testing.T) {
 		}
 	})
 }
+
+func TestWarmImagePlan(t *testing.T) {
+	sb := Sandbox{Home: t.TempDir(), Config: Config{Mode: ModeContainer, Engine: "docker"}, LookPath: func(n string) (string, error) { return "/usr/bin/" + n, nil }}
+	w, err := sb.WarmImage("golang:1.24", []string{"go install example.com/tool@v1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(w.Dockerfile, "FROM golang:1.24\nRUN ") || !strings.Contains(w.Dockerfile, "go build std") || !strings.HasSuffix(w.Dockerfile, "RUN go install example.com/tool@v1\n") {
+		t.Fatalf("%q", w.Dockerfile)
+	}
+	if !strings.HasPrefix(w.Tag, "jm-judge:") || strings.Join(w.Argv[1:], " ") != "build -t "+w.Tag+" -" {
+		t.Fatalf("%+v", w)
+	}
+	again, _ := sb.WarmImage("golang:1.24", []string{"go install example.com/tool@v1"})
+	other, _ := sb.WarmImage("golang:1.23", nil)
+	if again.Tag != w.Tag || other.Tag == w.Tag {
+		t.Fatal("the tag must identify the recipe: same recipe, same tag; different recipe, different tag")
+	}
+	for _, bad := range [][]string{{"echo a\nCOPY / /stolen"}, {"  "}} {
+		if _, err := sb.WarmImage("golang:1.24", bad); err == nil {
+			t.Errorf("%q must be refused: one command per line, nothing smuggled into the recipe", bad)
+		}
+	}
+	if _, err := sb.WarmImage("bad image!", nil); err == nil {
+		t.Error("an invalid image name must be refused")
+	}
+}

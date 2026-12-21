@@ -108,6 +108,9 @@ type Config struct {
 	// Spool is the judge's request/result folder (internal/judge). Empty means a sibling of
 	// JM_HOME. It is stored here so that one file describes the whole isolation setup.
 	Spool string `json:"spool,omitempty"`
+	// WarmedFrom is the image the current one was built from by `jm judge warm`; empty if the
+	// image was set by hand.
+	WarmedFrom string `json:"warmed_from,omitempty"`
 }
 
 var (
