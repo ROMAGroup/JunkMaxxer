@@ -40,7 +40,7 @@ const (
 	DefaultIntervalSec             = 300
 	DefaultCallsPerDay             = 4
 	DefaultAPIKeyEnv               = "ANTHROPIC_API_KEY"
-	DefaultModel                   = "claude-opus-5-5"
+	DefaultModel                   = "claude-opus-5-6"
 )
 
 // Agent is the agent's own switch and how to reach a model.

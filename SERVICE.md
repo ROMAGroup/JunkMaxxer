@@ -93,7 +93,7 @@ Two ways to reach a model:
 
 ```
 jm agent set -provider subscription      # default: a signed-in agent CLI; usage goes to that plan
-jm agent set -provider api -api-key-env ANTHROPIC_API_KEY -model claude-opus-5-5
+jm agent set -provider api -api-key-env ANTHROPIC_API_KEY -model claude-opus-5-6
 jm agent test                            # one real call; checks the provider answers in the agreed format
 ```
 
