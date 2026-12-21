@@ -31,6 +31,13 @@ Start here
   jm policy init -ram-mb N -scratch-gb N      declare this machine's budgets (also: show, set, example)
   jm context                                  everything an agent needs: directive, policy, device, how to work here
 
+Always on
+  jm on | jm off                              the master switch: off idles everything, the agent included
+  jm daemon install [-apply]                  start the background service at sign-in (also: start, stop, status, log, once)
+  jm agent on|off|status|test|set ...         the agent's own switch; -provider subscription (a signed-in CLI) or api (a key)
+  jm evolve list|verify|auto on|off|canary    what the service found and changed; the canary command judges changes
+  jm check [-strict] | seal | verify          vet + tests + proofs together, cheat-resistant, with a signed receipt
+
 Run builds and tests
   jm exec [flags] -- <cmd> ...                governed run: capped jobs, full log to a file, tail + diagnosis
   jm env [-jobs N] [-shell sh|ps|cmd]         the job/thread caps exec applies, to use in your own shell
@@ -92,6 +99,12 @@ func main() {
 		"work":          cmdWork,
 		"queue":         cmdQueue,
 		"msg":           cmdMsg,
+		"on":            cmdOn,
+		"off":           cmdOff,
+		"agent":         cmdAgent,
+		"daemon":        cmdDaemon,
+		"evolve":        cmdEvolve,
+		"check":         cmdCheck,
 	}
 	if len(os.Args) < 2 || cmds[os.Args[1]] == nil {
 		fmt.Fprint(os.Stderr, usage)

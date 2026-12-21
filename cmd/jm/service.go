@@ -1,0 +1,655 @@
+package main
+
+// The always-on side of jm: the two switches (on/off, agent), the background service (daemon),
+// its self-correction (evolve) and the anti-cheat check gate (check).
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"junkmaxxer/internal/agent"
+	"junkmaxxer/internal/autostart"
+	"junkmaxxer/internal/control"
+	"junkmaxxer/internal/daemon"
+	"junkmaxxer/internal/evolve"
+	"junkmaxxer/internal/gate"
+	"junkmaxxer/internal/policy"
+	"junkmaxxer/internal/store"
+	"junkmaxxer/internal/watch"
+)
+
+func onOff(b bool) string {
+	if b {
+		return "on"
+	}
+	return "off"
+}
+
+// editControl loads control.json, applies f and saves it.
+func editControl(f func(*control.Control) error) (string, control.Control, error) {
+	home, err := store.Home()
+	if err != nil {
+		return "", control.Control{}, err
+	}
+	c, err := control.Load(home)
+	if err != nil {
+		return home, c, fmt.Errorf("%w (fix or delete %s)", err, control.Path(home))
+	}
+	if err := f(&c); err != nil {
+		return home, c, err
+	}
+	return home, c, control.Save(home, c)
+}
+
+func printSwitches(home string, c control.Control) {
+	fmt.Printf("JunkMaxxer: %s\n", onOff(c.Enabled))
+	agentLine := onOff(c.Agent.Enabled)
+	if c.Agent.Enabled && !c.Enabled {
+		agentLine = "on, but not running because JunkMaxxer is off"
+	}
+	fmt.Printf("agent:      %s (%s)\n", agentLine, c.Agent.Provider)
+	if s, alive := daemon.Running(home, time.Now()); alive {
+		fmt.Printf("service:    running, pid %d, %s\n", s.PID, s.State)
+	} else {
+		fmt.Println("service:    not running (jm daemon install -apply makes it start at sign-in; jm daemon start starts it now)")
+	}
+}
+
+func cmdOn(args []string) error {
+	if len(args) != 0 {
+		return errors.New("usage: jm on")
+	}
+	home, c, err := editControl(func(c *control.Control) error { c.Enabled = true; return nil })
+	if err != nil {
+		return err
+	}
+	printSwitches(home, c)
+	return nil
+}
+
+func cmdOff(args []string) error {
+	if len(args) != 0 {
+		return errors.New("usage: jm off")
+	}
+	home, c, err := editControl(func(c *control.Control) error { c.Enabled = false; return nil })
+	if err != nil {
+		return err
+	}
+	printSwitches(home, c)
+	fmt.Println("The service process stays up and idle, and resumes at jm on. Job throttles it set no longer apply.")
+	return nil
+}
+
+func cmdAgent(args []string) error {
+	if len(args) == 0 {
+		args = []string{"status"}
+	}
+	switch args[0] {
+	case "on", "off":
+		home, c, err := editControl(func(c *control.Control) error { c.Agent.Enabled = args[0] == "on"; return nil })
+		if err != nil {
+			return err
+		}
+		printSwitches(home, c)
+		return nil
+	case "status":
+		home, c, err := editControl(func(*control.Control) error { return nil })
+		if err != nil {
+			return err
+		}
+		printSwitches(home, c)
+		used, _ := agent.Recent(home, time.Now())
+		fmt.Printf("provider:   %s\n", c.Agent.Provider)
+		if c.Agent.Provider == control.ProviderSubscription {
+			argv := c.Agent.Command
+			if len(argv) == 0 {
+				argv = agent.DefaultCommand(c.Agent.Model)
+			}
+			fmt.Printf("command:    %s\n", strings.Join(argv, " "))
+		} else {
+			fmt.Printf("model:      %s, key from $%s (set: %v)\n", c.Agent.Model, c.Agent.APIKeyEnv, os.Getenv(c.Agent.APIKeyEnv) != "")
+		}
+		fmt.Printf("calls:      %d in the last 24h, limit %d\n", used, c.Agent.MaxCallsPerDay)
+		return nil
+	case "set":
+		fs := flag.NewFlagSet("agent set", flag.ContinueOnError)
+		provider := fs.String("provider", "", "subscription (a signed-in agent CLI; usage goes to that plan) or api (an API key)")
+		model := fs.String("model", "", "model id")
+		keyEnv := fs.String("api-key-env", "", "name of the environment variable holding the API key (the key itself is never stored)")
+		maxCalls := fs.Int64("max-calls", -1, "most model calls in any 24 hours (0..48)")
+		command := fs.String("command", "", "subscription command line, space-separated; \"default\" restores the built-in one")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		home, c, err := editControl(func(c *control.Control) error {
+			if *provider != "" {
+				c.Agent.Provider = *provider
+			}
+			if *model != "" {
+				c.Agent.Model = *model
+			}
+			if *keyEnv != "" {
+				c.Agent.APIKeyEnv = *keyEnv
+			}
+			if *maxCalls >= 0 {
+				c.Agent.MaxCallsPerDay = *maxCalls
+			}
+			switch {
+			case *command == "default":
+				c.Agent.Command = nil
+			case *command != "":
+				c.Agent.Command = strings.Fields(*command)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		printSwitches(home, c)
+		return nil
+	case "test":
+		home, c, err := editControl(func(*control.Control) error { return nil })
+		if err != nil {
+			return err
+		}
+		cl, err := agent.New(c.Agent, os.Getenv)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("asking the %s provider (%s) one question; this counts as one call...\n", c.Agent.Provider, cl.Describe())
+		start := time.Now()
+		text, err := agent.Ask(context.Background(), home, c.Agent, cl, "test",
+			"You are a connectivity check. Answer with exactly the JSON object asked for and nothing else.",
+			`Reply with {"ok": true, "sum": <the value of 17 + 25>}`)
+		if err != nil {
+			return err
+		}
+		raw, jerr := agent.ExtractJSON(text)
+		fmt.Printf("answer in %.1fs: %s\n", time.Since(start).Seconds(), trunc(strings.TrimSpace(text), 200))
+		if jerr != nil || !strings.Contains(string(raw), "42") {
+			return errors.New("the provider answered, but not with the JSON that was asked for; proposals from it would be discarded")
+		}
+		fmt.Println("the provider works and follows the answer format")
+		return nil
+	}
+	return errors.New("usage: jm agent on|off|status|test|set [-provider subscription|api] [-model M] [-api-key-env NAME] [-max-calls N] [-command \"...\"]")
+}
+
+// serviceBinary is where the service's own copy of jm lives, so rebuilding or moving the jm you
+// run by hand never breaks (or is blocked by) the running service.
+func serviceBinary(home string) (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(home, "service", "jm-service"+filepath.Ext(exe)), nil
+}
+
+func launcher(home, kind string) (autostart.Entry, error) {
+	bin, err := serviceBinary(home)
+	if err != nil {
+		return autostart.Entry{}, err
+	}
+	jmHome := ""
+	if os.Getenv("JM_HOME") != "" {
+		jmHome = home
+	}
+	return autostart.Pick(autostart.Detect(autostart.Real(), bin, jmHome), kind)
+}
+
+func waitFor(d time.Duration, cond func() bool) bool {
+	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+		if cond() {
+			return true
+		}
+	}
+	return cond()
+}
+
+func stopService(home string) (bool, error) {
+	was, err := daemon.RequestStop(home, time.Now())
+	if err != nil || !was {
+		return was, err
+	}
+	if !waitFor(3*daemon.Tick, func() bool { _, alive := daemon.Running(home, time.Now()); return !alive }) {
+		return true, errors.New("the service did not stop within 15s; it may be in the middle of a canary run, try again shortly")
+	}
+	return true, nil
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return err
+	}
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+	if err != nil {
+		return err
+	}
+	_, cerr := io.Copy(out, in)
+	if err := out.Close(); cerr == nil {
+		cerr = err
+	}
+	return cerr
+}
+
+func cmdDaemon(args []string) error {
+	home, err := store.Home()
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		args = []string{"status"}
+	}
+	switch args[0] {
+	case "run":
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer cancel()
+		return daemon.Run(ctx, home, daemon.Real(daemon.Log{Home: home}))
+	case "once":
+		c, err := control.Load(home)
+		if err != nil {
+			return err
+		}
+		rep, err := daemon.Cycle(context.Background(), home, c, daemon.Real(nil), true)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("sample: %.0f MB/s one core, fsync %.2f ms, cost %d ms\n", rep.Sample.CPUMBs, rep.Sample.FsyncMs, rep.Sample.CostMs)
+		printFindings(rep.Findings)
+		fmt.Printf("proposer: %s\n", rep.Proposer)
+		for _, e := range rep.Entries {
+			printEntry(e)
+		}
+		for _, d := range rep.Dropped {
+			fmt.Println("discarded agent proposal:", d)
+		}
+		if rep.Note != "" {
+			fmt.Println(rep.Note)
+		}
+		return nil
+	case "status":
+		c, cerr := control.Load(home)
+		if cerr != nil {
+			fmt.Println("control file unreadable (treated as off):", cerr)
+			c = control.Default()
+		}
+		printSwitches(home, c)
+		s, ok := daemon.ReadStatus(home)
+		if !ok {
+			return nil
+		}
+		fmt.Printf("interval:   %ds, cycles so far %d, automatic changes %s\n", c.IntervalSec, s.Cycles, onOff(c.AutoApply))
+		if s.LastSample != nil {
+			fmt.Printf("last sample: %.0f MB/s one core, fsync %.2f ms (%s)\n", s.LastSample.CPUMBs, s.LastSample.FsyncMs, s.LastSample.Time.Local().Format("15:04:05"))
+		}
+		if s.LastError != "" {
+			fmt.Println("last error:", s.LastError)
+		}
+		printFindings(s.Findings)
+		return nil
+	case "log":
+		fs := flag.NewFlagSet("daemon log", flag.ContinueOnError)
+		n := fs.Int("n", 30, "lines")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		for _, l := range daemon.Tail(home, *n) {
+			fmt.Println(l)
+		}
+		return nil
+	case "stop":
+		was, err := stopService(home)
+		if err != nil {
+			return err
+		}
+		if !was {
+			fmt.Println("the service is not running")
+			return nil
+		}
+		fmt.Println("service stopped (it starts again at next sign-in if installed; jm daemon uninstall -apply removes that)")
+		return nil
+	case "start":
+		if s, alive := daemon.Running(home, time.Now()); alive {
+			fmt.Printf("already running, pid %d\n", s.PID)
+			return nil
+		}
+		e, err := launcher(home, "")
+		if err != nil {
+			return err
+		}
+		if _, err := os.Stat(e.File); err != nil {
+			return errors.New("the service is not installed yet: jm daemon install -apply")
+		}
+		if out, err := exec.Command(e.Start[0], e.Start[1:]...).CombinedOutput(); err != nil {
+			return fmt.Errorf("%s: %w: %s", strings.Join(e.Start, " "), err, strings.TrimSpace(string(out)))
+		}
+		if !waitFor(15*time.Second, func() bool { _, alive := daemon.Running(home, time.Now()); return alive }) {
+			return fmt.Errorf("the launcher ran but the service did not report in within 15s; see %s", daemon.LogPath(home))
+		}
+		s, _ := daemon.ReadStatus(home)
+		fmt.Printf("service running, pid %d\n", s.PID)
+		return nil
+	case "install", "uninstall":
+		fs := flag.NewFlagSet("daemon "+args[0], flag.ContinueOnError)
+		apply := fs.Bool("apply", false, "do it (without this, only show what would be done)")
+		kind := fs.String("kind", "", "launcher to use: windows-startup, systemd-user or launchd-agent (default: the first one found)")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		e, err := launcher(home, *kind)
+		if err != nil {
+			return err
+		}
+		bin, _ := serviceBinary(home)
+		exe, _ := os.Executable()
+		if args[0] == "uninstall" {
+			fmt.Printf("Launcher: %s\nWould stop the service, then remove %s\n", e.Kind, e.File)
+			for _, c := range e.Disable {
+				fmt.Println("and run:", strings.Join(c, " "))
+			}
+			if !*apply {
+				fmt.Println("\nNothing was changed. Add -apply to do it.")
+				return nil
+			}
+			if _, err := stopService(home); err != nil {
+				return err
+			}
+			for _, c := range e.Disable {
+				if out, err := exec.Command(c[0], c[1:]...).CombinedOutput(); err != nil {
+					fmt.Printf("warning: %s: %v: %s\n", strings.Join(c, " "), err, strings.TrimSpace(string(out)))
+				}
+			}
+			if err := os.Remove(e.File); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			fmt.Println("removed. The service will no longer start at sign-in. Settings and history in", home, "are untouched.")
+			return nil
+		}
+		fmt.Printf("Launcher: %s (%s)\n", e.Kind, e.Note)
+		fmt.Printf("Would copy %s\n        to %s (the service's own copy)\n", exe, bin)
+		fmt.Printf("Would write %s:\n\n%s\n", e.File, indent(e.Content))
+		fmt.Println("Then start it with:", strings.Join(e.Start, " "))
+		fmt.Println("Per-user only: no administrator rights, no system-wide setting. Undo: jm daemon uninstall -apply")
+		if !*apply {
+			fmt.Println("\nNothing was changed. Add -apply to do it.")
+			return nil
+		}
+		if _, err := stopService(home); err != nil {
+			return err
+		}
+		if err := copyFile(exe, bin); err != nil {
+			return fmt.Errorf("copy the service binary: %w", err)
+		}
+		if err := os.MkdirAll(filepath.Dir(e.File), 0o755); err != nil {
+			return err
+		}
+		if err := store.WriteFileAtomic(e.File, []byte(e.Content), 0o644); err != nil {
+			return err
+		}
+		fmt.Println("\ninstalled.")
+		return cmdDaemon([]string{"start"})
+	}
+	return errors.New("usage: jm daemon status|start|stop|log [-n N]|once|run|install [-apply] [-kind K]|uninstall [-apply]")
+}
+
+func indent(s string) string {
+	return "    " + strings.ReplaceAll(strings.TrimRight(strings.ReplaceAll(s, "\r\n", "\n"), "\n"), "\n", "\n    ")
+}
+
+func printFindings(fs []watch.Finding) {
+	if len(fs) == 0 {
+		fmt.Println("findings:   none")
+		return
+	}
+	fmt.Printf("findings:   %d\n", len(fs))
+	for _, f := range fs {
+		fmt.Printf("  [%s] %s: %s\n         cause: %s\n", f.Severity, f.Key(), f.Summary, f.Cause)
+	}
+}
+
+func printEntry(e evolve.Entry) {
+	params := ""
+	for k, v := range e.Proposal.Action.Params {
+		params += fmt.Sprintf(" %s=%d", k, v)
+	}
+	fmt.Printf("%s  %s  %-11s %s%s  for %s  (by %s)\n", e.Time.Local().Format("01-02 15:04"), e.ID, e.Status, e.Proposal.Action.Kind, params, e.Proposal.Finding, e.Proposal.Source)
+	if e.BeforeMs > 0 {
+		fmt.Printf("      canary: %d ms before, %d ms after\n", e.BeforeMs, e.AfterMs)
+	}
+	if e.Proposal.Reason != "" {
+		fmt.Printf("      why: %s\n", e.Proposal.Reason)
+	}
+	if e.Detail != "" {
+		fmt.Printf("      note: %s\n", e.Detail)
+	}
+}
+
+func cmdEvolve(args []string) error {
+	home, err := store.Home()
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		args = []string{"list"}
+	}
+	switch args[0] {
+	case "list":
+		fs := flag.NewFlagSet("evolve list", flag.ContinueOnError)
+		n := fs.Int("n", 20, "entries")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		j, err := evolve.Journal(home)
+		if err != nil {
+			return err
+		}
+		if len(j) == 0 {
+			fmt.Println("nothing has been proposed or changed yet")
+			return nil
+		}
+		for _, e := range j[max(0, len(j)-*n):] {
+			printEntry(e)
+		}
+		if t, ok := control.ActiveThrottle(home, time.Now()); ok {
+			fmt.Printf("\nin force now: governed jobs at %d%% until %s (%s)\n", t.JobsPct, t.Until.Local().Format("15:04"), t.Why)
+		}
+		return nil
+	case "verify":
+		n, err := evolve.Verify(home)
+		if err != nil {
+			return fmt.Errorf("journal check FAILED after %d good entries: %w", n, err)
+		}
+		fmt.Printf("journal intact: %d entries, chained and signed\n", n)
+		return nil
+	case "auto":
+		if len(args) != 2 || (args[1] != "on" && args[1] != "off") {
+			return errors.New("usage: jm evolve auto on|off")
+		}
+		_, c, err := editControl(func(c *control.Control) error { c.AutoApply = args[1] == "on"; return nil })
+		if err != nil {
+			return err
+		}
+		fmt.Println("automatic changes:", onOff(c.AutoApply))
+		if c.AutoApply {
+			fmt.Println("The service may now apply reversible setting changes itself. Changes that affect running work still need a canary (jm evolve canary -- <command>).")
+		}
+		return nil
+	case "canary":
+		if len(args) == 2 && args[1] == "clear" {
+			_, _, err := editControl(func(c *control.Control) error { c.Canary = control.Canary{}; return nil })
+			return err
+		}
+		fs := flag.NewFlagSet("evolve canary", flag.ContinueOnError)
+		dir := fs.String("dir", "", "folder to run it in (default: here)")
+		runs := fs.Int("runs", 3, "runs per measurement; the median counts")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if fs.NArg() == 0 {
+			c, err := control.Load(home)
+			if err != nil {
+				return err
+			}
+			if len(c.Canary.Argv) == 0 {
+				fmt.Println("no canary set. Usage: jm evolve canary [-dir D] [-runs N] -- <command>   (a build or test you care about, a minute or less)")
+				return nil
+			}
+			fmt.Printf("canary: %s\n   in: %s, %d runs\n", strings.Join(c.Canary.Argv, " "), c.Canary.Dir, c.Canary.Runs)
+			return nil
+		}
+		d := *dir
+		if d == "" {
+			if d, err = os.Getwd(); err != nil {
+				return err
+			}
+		}
+		if d, err = filepath.Abs(d); err != nil {
+			return err
+		}
+		_, c, err := editControl(func(c *control.Control) error {
+			c.Canary = control.Canary{Argv: fs.Args(), Dir: d, Runs: *runs}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Printf("canary set: %s (in %s, %d runs)\n", strings.Join(c.Canary.Argv, " "), c.Canary.Dir, c.Canary.Runs)
+		return nil
+	case "apply":
+		if len(args) != 2 {
+			return errors.New("usage: jm evolve apply <id>   (an id from jm evolve list with status proposed)")
+		}
+		j, err := evolve.Journal(home)
+		if err != nil {
+			return err
+		}
+		e, ok := evolve.Find(j, args[1])
+		if !ok {
+			return fmt.Errorf("no entry %q", args[1])
+		}
+		if e.Status != evolve.Proposed {
+			return fmt.Errorf("entry %s is %s, not a pending proposal", e.ID, e.Status)
+		}
+		if e.Class == evolve.ClassOperator {
+			return errors.New("that entry is advice for you to carry out, not a change jm can make: " + e.Proposal.Reason)
+		}
+		c, err := control.Load(home)
+		if err != nil {
+			return err
+		}
+		st := evolve.State{Control: c, Now: time.Now()}
+		if p, perr := policy.Load(home); perr == nil {
+			st.Policy = &p
+		}
+		st.MeasuredRAM, _ = watch.LatestRecommendation(home)
+		p := e.Proposal
+		p.Source = "operator"
+		res, err := evolve.Apply(evolve.Env{Home: home, Auto: true, Measure: daemon.Real(nil).Canary(home, c.Canary)}, p, st, true)
+		if err != nil {
+			return err
+		}
+		printEntry(res)
+		return nil
+	}
+	return errors.New("usage: jm evolve list [-n N] | verify | auto on|off | canary [-dir D] [-runs N] -- <command> | canary clear | apply <id>")
+}
+
+func cmdCheck(args []string) error {
+	home, err := store.Home()
+	if err != nil {
+		return err
+	}
+	sub := ""
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		sub, args = args[0], args[1:]
+	}
+	fs := flag.NewFlagSet("check", flag.ContinueOnError)
+	dir := fs.String("dir", ".", "repository to check")
+	serial := fs.Bool("serial", false, "run the checks one after another instead of together (to measure the difference)")
+	strict := fs.Bool("strict", false, "exit non-zero unless the verdict is PASS (an INCOMPLETE run also fails)")
+	asJSON := fs.Bool("json", false, "print the receipt as JSON")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	switch sub {
+	case "seal":
+		n, err := gate.Seal(home, *dir, time.Now())
+		if err != nil {
+			return err
+		}
+		fmt.Printf("sealed %d checking files (tests, proofs, CI, directive lock). Later jm check runs fail if any of them changes.\n", n)
+		return nil
+	case "vectors":
+		root, err := filepath.Abs(*dir)
+		if err != nil {
+			return err
+		}
+		n, err := gate.Vectors(context.Background(), root, exec.LookPath)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("wrote %d vectors computed by Lean to proofs/vectors.jsonl. Review the diff, run the Go tests, then jm check seal.\n", n)
+		return nil
+	case "verify":
+		path := fs.Arg(0)
+		if path == "" {
+			if path, err = gate.Latest(home, *dir); err != nil {
+				return err
+			}
+		}
+		r, err := gate.Verify(home, path)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("receipt %s is genuine and matches the code on disk: %s (%s)\n", r.ID, r.Verdict, r.Time.Local().Format("2006-01-02 15:04"))
+		if r.Verdict != "PASS" {
+			return exitCode(1)
+		}
+		return nil
+	case "":
+	default:
+		return errors.New("usage: jm check [-dir D] [-serial] [-strict] [-json] | jm check seal | jm check verify [receipt] | jm check vectors")
+	}
+	r, path, err := gate.Run(context.Background(), gate.Options{Home: home, Root: *dir, Serial: *serial})
+	if err != nil {
+		return err
+	}
+	if *asJSON {
+		if err := printJSON(r); err != nil {
+			return err
+		}
+	} else {
+		for _, c := range r.Checks {
+			fmt.Printf("%-10s %-12s %6.1fs  %s\n", strings.ToUpper(c.Status), c.Name, c.Seconds, c.Summary)
+			for _, d := range c.Details {
+				fmt.Println("             ", d)
+			}
+		}
+		mode := "together"
+		if *serial {
+			mode = "one after another"
+		}
+		fmt.Printf("\n%s in %.1fs, checks run %s (their times add up to %.1fs)\nreceipt: %s\n", r.Verdict, r.WallSec, mode, r.SerialSec, path)
+		if r.Verdict == "INCOMPLETE" {
+			fmt.Println("INCOMPLETE means nothing failed, but something could not be checked here; it is not a pass.")
+		}
+	}
+	if r.Verdict == "FAIL" || (*strict && r.Verdict != "PASS") {
+		return exitCode(1)
+	}
+	return nil
+}

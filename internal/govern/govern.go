@@ -19,6 +19,7 @@ import (
 
 	"junkmaxxer/internal/planner"
 	"junkmaxxer/internal/policy"
+	"junkmaxxer/internal/rules"
 )
 
 // DefaultPerJobMB is the RAM one build/test job is assumed to need when none is given.
@@ -57,6 +58,11 @@ type Options struct {
 	// Measured says Jobs came from a jm tune sweep of this workload, so it is not second-guessed
 	// against the RAM-budget estimate: the sweep already showed the machine carries it.
 	Measured bool
+	// CapPct, when between 1 and 99, scales the job count down to that percent (never below 1).
+	// The background service sets it for a while when it measures the machine running slow. An
+	// explicit -jobs is the operator's own choice and is not scaled.
+	CapPct int
+	CapWhy string
 }
 
 // Build derives the plan. pol is nil when there is no usable policy; environ is the current
@@ -88,6 +94,12 @@ func Build(pol *policy.Policy, policyErr error, opt Options, environ []string) P
 	if pol != nil {
 		p.PolicyRAMMB = pol.RAMBudgetMB
 		p.CacheReserveMB = pol.CacheReserveMB
+	}
+	if opt.CapPct > 0 && opt.CapPct < 100 && (opt.Jobs == 0 || opt.Measured) {
+		if capped := int(rules.Throttle(int64(p.Jobs), int64(opt.CapPct))); capped < p.Jobs {
+			p.Notes = append(p.Notes, fmt.Sprintf("jobs lowered from %d to %d by the JunkMaxxer service: %s (jm evolve shows it; jm off or -jobs N overrides)", p.Jobs, capped, opt.CapWhy))
+			p.Jobs = capped
+		}
 	}
 	// Leave one CPU for the agent/editor/OS, then share the rest between jobs.
 	p.ThreadsPerJob = max((cpus-1)/p.Jobs, 1)

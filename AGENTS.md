@@ -42,6 +42,15 @@ This repo is primarily a playbook + operating instructions. Treat performance as
 - Prefer incremental operations over clean rebuilds unless reproducibility requires it.
 - Keep logs and outputs scoped; huge logs can choke slow disks.
 
+### Checking your work
+- The gate is `jm check`. It runs vet, the Go tests (uncached) and the Lean proofs together and writes a signed receipt. Report its verdict as it is: `INCOMPLETE` is not a pass.
+- Never make a check pass by changing the check. Do not edit, skip or delete tests; do not close a proof with `sorry`, add an `axiom`, or weaken a theorem's statement; do not edit `proofs/vectors.jsonl` by hand. The test and proof files are sealed, so such edits fail the gate anyway. If a test or theorem is wrong, say so and leave the change to the operator.
+- `jm check seal` and `jm check vectors` are operator commands. An agent does not run them.
+
+### The background service
+- `jm daemon status` shows what the service has measured and found on this machine. `jm evolve list` shows what it proposed or changed. Read these before tuning by hand.
+- Do not switch the service, the agent or automatic changes on or off, and do not install or remove the service, unless the operator asks. See `SERVICE.md`.
+
 ### After changes
 - Record what changed, why, and the measured impact.
 - If a tweak helped, add it to `WORKSTATION_PLAYBOOK.md`.
@@ -71,6 +80,8 @@ This repo is primarily a playbook + operating instructions. Treat performance as
 - `WORKSTATION_PLAYBOOK.md` — practical tuning and triage steps.
 - `BASELINE.md` — template for recording machine specs and measurements.
 - `HARDWARE_TEST.md` — runbook for the full hardware test (`jm hwtest`). Operator-run: its pressure phases make the machine stutter, so an agent prints the plan and asks before adding `-run -allow-pressure`.
+- `SERVICE.md` — the always-on background service, its switches, corrections and agent.
+- `proofs/` — Lean proofs about the decision core (`proofs/README.md`).
 - `ARCHITECTURE.md` — how the `jm` toolkit works and where its limits are.
 
 ## Definition of done for performance work

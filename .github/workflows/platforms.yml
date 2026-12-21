@@ -42,6 +42,28 @@ jobs:
         env:
           JM_HOME: ${{ runner.temp }}/jm-home
 
+  # The cheat-resistant gate with Lean installed: proofs are built, the kernel is asked which
+  # axioms each theorem rests on, and the vectors Lean generates must equal the committed ones.
+  proofs:
+    name: jm check with Lean
+    runs-on: ubuntu-latest
+    env:
+      JM_HOME: ${{ runner.temp }}/jm-home
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Install elan (the toolchain in proofs/lean-toolchain is fetched on first use)
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - run: go build -o "${{ runner.temp }}/jm-ci" ./cmd/jm
+      # In CI the seal is made from the commit under test, so it cannot catch an edited test; it is
+      # here so that the run can reach PASS. The seal that matters is the operator's own.
+      - run: '"${{ runner.temp }}/jm-ci" check seal'
+      - run: '"${{ runner.temp }}/jm-ci" check -strict'
+
   cross-compile:
     name: cross-compile every Go target
     runs-on: ubuntu-latest

@@ -12,8 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"junkmaxxer/internal/bench"
+	"junkmaxxer/internal/control"
 	"junkmaxxer/internal/directive"
 	"junkmaxxer/internal/govern"
 	"junkmaxxer/internal/meter"
@@ -87,6 +89,9 @@ func (g governFlags) plan() (govern.Plan, error) {
 			return govern.Plan{}, err
 		}
 		opt.Jobs, opt.PerJobMB, opt.Measured, fromProfile = prof.Jobs, prof.PerJobMB, true, true
+	}
+	if t, ok := control.ActiveThrottle(home, time.Now()); ok {
+		opt.CapPct, opt.CapWhy = t.JobsPct, t.Why
 	}
 	plan := govern.Build(pol, perr, opt, os.Environ())
 	if fromProfile {

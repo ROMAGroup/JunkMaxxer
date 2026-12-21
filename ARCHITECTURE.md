@@ -24,6 +24,7 @@ The codebase is intentionally portable: no OS-specific Go files, no build tags, 
 
 - `JM_HOME` selects the JunkMaxxer home. If unset, `os.UserConfigDir()` is used with a `junkmaxxer` subdirectory.
 - `policy.json` in `JM_HOME` declares machine budgets and protected paths.
+- Sign-in launchers (`internal/autostart`) are chosen by what is found on the machine (a Startup folder, `systemctl`, `launchctl`), not by an OS switch, the same way `internal/cache` detects tools. Each is data: one file and the launcher's own commands.
 - Timeouts use `context` cancellation and kill the command process started by `jm` (child processes are not guaranteed killed; this is a known limit).
 
 OpenFang is treated as an example integration host, like any other MCP-capable host. There is no OpenFang-specific or OS-specific code path.
@@ -31,7 +32,7 @@ OpenFang is treated as an example integration host, like any other MCP-capable h
 ## Components
 
 ```
-cmd/jm/                 CLI (directive, env, exec, tune, bench, probe, hwtest, cache, version, context, policy, status, size, prepare, grade, verify, plan, run, clean, work, queue, msg, mcp)
+cmd/jm/                 CLI (on, off, agent, daemon, evolve, check, directive, env, exec, tune, bench, probe, hwtest, cache, version, context, policy, status, size, prepare, grade, verify, plan, run, clean, work, queue, msg, mcp)
 internal/directive/     the directive and its rules; SHA-256 lock + doc-quote + no-dependency tests
 internal/govern/        job/thread-pool caps for build/test tools, derived from the policy RAM budget
 internal/meter/         run one command: log to file (capped), keep tail in memory, wall/CPU time, diagnosis
@@ -55,6 +56,15 @@ internal/planner/       assesses a task against policy, runs it if feasible
 internal/work/          experiment areas: protected by default, explicit disposable marking, token-confirmed cleanup
 internal/coord/         coordination board: task queue with leases, dependencies, messages
 internal/mcp/           MCP stdio server; agent and operator roles
+internal/rules/         the decision core as pure integer/boolean functions; mirrored in Lean under proofs/
+internal/control/       control.json: the master switch, the agent switch, service settings, the job throttle
+internal/daemon/        the always-running service loop: single instance, heartbeat, stop request, one cycle
+internal/watch/         detection: a timed micro-sample plus JunkMaxxer's own records -> findings
+internal/evolve/        correction: closed action list, bounds, canary keep/rollback, signed journal
+internal/agent/         one-question model client: subscription CLI or Messages API; no tools; daily call limit
+internal/autostart/     per-user sign-in launchers as data (Windows Startup, systemd user, launchd agent)
+internal/gate/          jm check: seal, scans, proof audit, vectors, parallel runs, signed receipt
+proofs/                 Lean 4 project: Budget, Ledger, Switch, Evolve, Lease; Vectors (generator); Audit
 tools/gzipchunk/        example chunk command (gzip every file in {in} into {out})
 ```
 
@@ -79,6 +89,16 @@ policy.json.bak             the policy before the last jm policy set
 tasks/                      task run journals/scratch/output ownership metadata
 work/                       experiment areas (or JM_WORK if set)
 coord/                      queue/messages state
+control.json                the two switches, watch interval, agent provider, canary, auto-apply
+daemon/status.json          the running service: pid, token, heartbeat, last sample, findings
+daemon/samples.jsonl        watch samples (bounded)
+daemon/throttle.json        a temporary job cap set by the service; expires by itself
+daemon/service.log          service log (rotated at 1 MB)
+evolve/journal.jsonl        every proposal and outcome, hash-chained and signed
+agent/calls.jsonl           model calls, for the daily limit
+gate/<repo>/seal.json       signed manifest of a repository's tests, proofs and CI
+gate/<repo>/receipt-*.json  signed jm check verdicts
+service/jm-service          the service's own copy of the binary
 ```
 
 The workspace must not overlap `JM_HOME`. `prepare` refuses if it does.
@@ -308,15 +328,47 @@ Safety boundaries:
 - `jm_work_new` requires `JM_WORK` and refuses roots overlapping the grading home.
 - Agent-role cleanup is not exposed.
 
+## The background service (`jm on`, `jm daemon`, `jm evolve`, `jm agent`)
+
+Operator guide: `SERVICE.md`. The design in brief:
+
+- **One loop, two switches.** `daemon.Run` ticks every 5 s: it reads `control.json`, honors a stop request, and when JunkMaxxer is on and the interval has passed, runs one `Cycle` (sample -> detect -> plan -> apply). A damaged control file is treated as off. One instance per `JM_HOME`: `status.json` holds a random token and a heartbeat with a 90 s lease.
+- **Detection measures, it does not read counters.** `watch.Measure` hashes on one core for 0.1 s and does three small synced writes; findings compare that with the machine's own history (median baseline, three bad samples in a row) and with JunkMaxxer's records (policy, hardware-test reports, bench ledgers, tune profiles).
+- **Correction is a closed, bounded list** (`evolve.Validate`). The proposer, rule or model, supplies only an action name and integers. Classes decide what evidence is needed: `self` (expires or affects only the watcher), `measured` (moves a setting to a hardware-test value), `canary` (kept only if `rules.Keep` holds on the operator's benchmark, timed by this process before and after; otherwise undone), `operator` (advice).
+- **The agent is a proposer, nothing more.** `agent.Ask` gives a model no tools; `evolve.ParseAgent` discards anything outside the list, the bounds or the input's findings. The subscription provider runs a signed-in CLI in an empty folder with API-key variables scrubbed. The API provider uses `net/http` directly rather than the official SDK, because `go.mod` is locked to zero dependencies.
+- **The throttle reaches real work through `govern`.** `control.ActiveThrottle` is read by `jm env`/`exec`/`bench`; `govern.Build` scales policy- and profile-derived job counts with `rules.Throttle` and says so in the plan's notes. An explicit `-jobs` is not scaled.
+
+Limits: the probe cannot tell heat from contention; a throttle is not canary-tested (it expires instead); with no canary configured, no setting that affects running work is ever changed automatically.
+
+## The check gate (`jm check`)
+
+`internal/gate` runs four things at once: a proof-source scan, `go vet`, `go test -count=1 -json`, and the Lean pipeline (`lake build`, `lake env lean Audit.lean`, `lake exe vectors`). Before them it compares the repository's checking material with the operator's seal.
+
+| Cheat | What catches it | Limit |
+|---|---|---|
+| Edit, skip, delete or add tests; add a `TestMain` that exits | the seal: any change to `*_test.go` fails | needs the operator to have sealed; unsealed runs say so and cannot be `PASS` |
+| Break the code but claim it passes | tests are run here, uncached, and counted from the JSON event stream | — |
+| `sorry`, `admit`, `axiom`, `native_decide`, `unsafe`, `set_option`, macros that redefine keywords | proof-source scan with comments and strings stripped | a text scan; the kernel audit is the backstop |
+| A hidden `sorry`, or a theorem quietly deleted | kernel audit: every theorem in `gate.RequiredTheorems` must be reported, resting only on `propext`, `Classical.choice`, `Quot.sound` | needs Lean installed |
+| Weaken a theorem's statement, or change the audit list | both live in sealed files | a reviewer still has to read a re-seal |
+| Prove things about a function the code doesn't use | Lean regenerates the vectors; they must equal the committed file the Go tests run against | a finite grid of inputs |
+| Claim "it passed" | signed receipt bound to a hash of the tree; `jm check verify` | same-user limit, below |
+
+Verdicts: `PASS`, `FAIL`, or `INCOMPLETE` (nothing failed, but something could not be checked, for example Lean is not installed). `-strict` exits non-zero for anything but `PASS`.
+
+Running the checks together is where time is saved: the receipt records both the wall time and the sum of the individual checks.
+
 ## Measured / not measured
 
 **Measured (local, before the OS-removal refactor):** 320 MB / 5 chunks gzip run completed; resume skipped finished chunks; impossible-RAM manifest was refused with a blocker; output-ratio overshoot warning was emitted. Cross-compilation check result after the portable refactor: `44 built, 3 skipped, 0 failed` (`go run ./tools/dist`; android/386, android/amd64, android/arm skipped because those targets need an Android NDK C linker on this host).
 
 **Measured (2026-12-20, `jm bench`):** governing `go test` on a workload that fits in RAM. 2 jobs at the 1536 MB/job default: 3.2x slower than ungoverned. 12 jobs at `-per-job-mb 256`: equal to ungoverned (-0.6%). Governing protects against thrash; it is not free when there is no thrash, so size `-per-job-mb` to the workload. Details in `NOTES.md`.
 
-**Small tests only (2026-12-21):** `jm hwtest -scale smoke -run` on the development box: 6 phases ok and 2 skipped in 2 s. The pressure phases ran only in unit tests with a 32 MB ceiling. See the status table in `HARDWARE_TEST.md`.
+**Measured (2026-12-21, `jm hwtest -scale standard -allow-pressure -run`, 32 GB NVMe laptop):** all eight phases ran. The memory ramp's first version missed the knee on a machine with a fast pagefile and was fixed from the recorded data; see the status section of `HARDWARE_TEST.md`. The background service idles at about 11 MB resident and a watch cycle costs about 0.15 s of one core.
 
-**Not measured:** any `standard` or `full` hardware test, a memory ramp that finds a real knee, a governed speedup under real memory pressure (thrash), speedup versus a normal user running agentic work (no baseline), runtime RSS, real 1 TB workload behavior, and behavior on non-Windows OSes in this session (CI/workflow exists but was not run here).
+**Measured (2026-12-21, `jm check`):** with Lean installed the gate reaches PASS; the proof build is a few seconds, so the Go tests set the wall time.
+
+**Not measured:** a `full` hardware test, a ramp on a machine with slow or no swap, a governed speedup under real memory pressure (thrash), a real slowdown being throttled by the service (simulated in tests only), the API-key agent provider against the real API, speedup versus a normal user running agentic work (no baseline), runtime RSS, real 1 TB workload behavior, and behavior on non-Windows OSes in this session (CI/workflow exists but was not run here).
 
 ## Running it
 

@@ -79,9 +79,16 @@ type RampStep struct {
 	HeldMB       int     `json:"held_mb"`
 	FillMsPerMB  float64 `json:"fill_ms_per_mb"`  // cost of getting new memory from the OS
 	TouchNsPerMB float64 `json:"touch_ns_per_mb"` // cost of revisiting everything held
-	Aborted      bool    `json:"touch_aborted,omitempty"`
-	Knee         bool    `json:"knee,omitempty"`
-	Done         bool    `json:"done,omitempty"` // last line: the ramp ended on its own
+	// RefMsPerMB is the same fill done into memory already held: pure compute, no new pages. The
+	// ratio fill/ref is what getting NEW memory costs, with CPU contention divided out.
+	RefMsPerMB float64 `json:"ref_ms_per_mb,omitempty"`
+	Ratio      float64 `json:"fill_over_ref,omitempty"`
+	// KneeAtMB is set with Knee when the knee was found by the sustained-cost rule: the memory
+	// held when new memory first became dearer, a few steps before the ramp stopped.
+	KneeAtMB int  `json:"knee_at_mb,omitempty"`
+	Aborted  bool `json:"touch_aborted,omitempty"`
+	Knee     bool `json:"knee,omitempty"`
+	Done     bool `json:"done,omitempty"` // last line: the ramp ended on its own
 }
 
 // workerRamp finds where memory stops being cheap. It takes memory in steps and holds it. After each
@@ -89,6 +96,18 @@ type RampStep struct {
 // OS starts pushing pages out to swap/pagefile, getting new memory and revisiting old memory both
 // slow down by orders of magnitude: that point is the knee, and the RAM held just before it is what
 // this machine could really give one workload at that moment.
+//
+// There are two signs, because machines differ in how they run out:
+//
+//   - Sudden (slow swap, or no swap): a revisit pass overruns, or a fill is `factor` times slower.
+//   - Gradual (fast swap on an SSD, memory compression): the OS keeps this process's hot pages in
+//     RAM and makes room by writing OTHER programs' memory out. Revisits stay fast and each fill is
+//     only somewhat slower, so the sudden rule never fires. Run on a 32 GB laptop with an NVMe
+//     pagefile (2026-12-21), the first version of this ramp held 31.7 GB "with no sign of
+//     swapping" while Windows pushed 21 GB of other programs into the pagefile. The sign that was
+//     there: from 7 GB on, new memory cost 1.4x to 4x what it had. So the second rule is: the cost
+//     of new memory, relative to the same fill into memory already held, stays above
+//     `sustain` times its early level for `sustainSteps` steps in a row.
 //
 // It is built to stop at the first sign of the knee, not to thrash: a revisit pass is abandoned as
 // soon as it overruns, a slow step is confirmed once before it counts, and all memory is released by
@@ -99,6 +118,7 @@ func workerRamp(args []string) error {
 	stepMB := fs.Int("step-mb", 256, "memory taken per step")
 	maxMB := fs.Int("max-mb", 0, "stop at this much held memory (required)")
 	factor := fs.Float64("factor", 4, "a step this many times slower than the baseline is the knee")
+	sustain := fs.Float64("sustain", 1.3, "new memory costing this many times its early level, several steps in a row, is the knee")
 	out := fs.String("out", "", "file to append steps to (required)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -109,7 +129,9 @@ func workerRamp(args []string) error {
 	debug.SetGCPercent(-1) // nothing here is garbage; GC work would only add noise
 	const baselineSteps = 3
 	var held [][]byte
-	var fills, touches []float64
+	var fills, touches, ratios []float64
+	ref := make([]byte, min(*stepMB, 16)*mb)
+	probe.Fill(ref, 5) // make it resident before it is used as the yardstick
 	for len(held)**stepMB+*stepMB <= *maxMB {
 		t := time.Now()
 		buf := make([]byte, *stepMB*mb)
@@ -117,6 +139,12 @@ func workerRamp(args []string) error {
 		held = append(held, buf)
 		step := RampStep{HeldMB: len(held) * *stepMB}
 		step.FillMsPerMB = float64(time.Since(t).Microseconds()) / 1000 / float64(*stepMB)
+		t = time.Now()
+		probe.Fill(ref, uint64(len(held))+11)
+		step.RefMsPerMB = float64(time.Since(t).Microseconds()) / 1000 / float64(len(ref)/mb)
+		if step.RefMsPerMB > 0 {
+			step.Ratio = step.FillMsPerMB / step.RefMsPerMB
+		}
 
 		budget := time.Duration(0) // no limit while the baseline is being measured
 		if len(touches) >= baselineSteps {
@@ -138,6 +166,13 @@ func workerRamp(args []string) error {
 			}
 		}
 		fills, touches = append(fills, step.FillMsPerMB), append(touches, step.TouchNsPerMB)
+		if step.Ratio > 0 {
+			ratios = append(ratios, step.Ratio)
+			if !step.Knee && gradualKnee(ratios, *sustain) {
+				step.Knee = true
+				step.KneeAtMB = step.HeldMB - (sustainSteps-1)**stepMB
+			}
+		}
 		if err := appendJSON(*out, step); err != nil {
 			return err
 		}
@@ -146,6 +181,25 @@ func workerRamp(args []string) error {
 		}
 	}
 	return appendJSON(*out, RampStep{HeldMB: len(held) * *stepMB, Done: true})
+}
+
+// The gradual-knee rule looks at the first sustainBase steps for what new memory normally costs,
+// and needs sustainSteps steps in a row above that.
+const sustainBase, sustainSteps = 6, 3
+
+// gradualKnee reports whether the newest sustainSteps ratios are all more than factor times the
+// early level. Called after every step, it first turns true on the last step of the first streak.
+func gradualKnee(ratios []float64, factor float64) bool {
+	if len(ratios) < sustainBase+sustainSteps {
+		return false
+	}
+	limit := median(ratios[:sustainBase]) * factor
+	for _, r := range ratios[len(ratios)-sustainSteps:] {
+		if r <= limit {
+			return false
+		}
+	}
+	return true
 }
 
 // touch reads one byte in every page of every buffer, and reports the time taken. With a budget it

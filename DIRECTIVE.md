@@ -44,4 +44,7 @@ The current lock is `sha256 af5577b3ca4be179136a8f164be21151af6d299fb82a28da63a6
 | Prove it's faster (rule 1) | `jm bench` before/after ledger: medians, spread, noise warnings, failed runs never timed |
 | Big jobs that don't fit RAM/disk | `jm plan` / `jm run`: feasibility refusal, chunking, resume |
 | Protect user work (rule 4) | protected paths, dry-run + token cleanup, protected-by-default work areas |
+| A machine that changes while you work (rules 1, 3) | the background service (`jm on`, `jm daemon`): samples by timing work, detects slowdowns and costly settings, corrects JunkMaxxer's own settings within a closed list; changes that affect work are kept only if a canary got faster |
+| Checks an agent can't talk its way past | `jm check`: sealed tests and proofs, proof-skip scans, kernel axiom audit, fresh test runs, signed receipt; vet, tests and proofs run together |
+| Guarantees for every input, not sampled ones | `proofs/`: Lean statements about job counts, the space ledger, the switches and self-correction, tied to the Go code by generated vectors |
 | Trustworthy agent results | `jm prepare` / `grade` / `verify`: anti-cheat grading with signed receipts |
