@@ -51,7 +51,7 @@ func analyze(rep *Report) {
 			switch {
 			case d.KneeMB > 0:
 				rec.RAMBudgetMB = floor256(float64(d.LastGoodMB) * 0.8)
-				rec.Basis = append(rec.Basis, fmt.Sprintf("ram_budget_mb %d = 80%% of the %d MB held before swapping began", rec.RAMBudgetMB, d.LastGoodMB))
+				rec.Basis = append(rec.Basis, fmt.Sprintf("ram_budget_mb %d = 80%% of the %d MB held before memory pressure began", rec.RAMBudgetMB, d.LastGoodMB))
 			case d.Killed:
 				rec.RAMBudgetMB = floor256(float64(d.LastGoodMB) * 0.7)
 				rec.Basis = append(rec.Basis, fmt.Sprintf("ram_budget_mb %d = 70%% of the %d MB held before the worker was killed", rec.RAMBudgetMB, d.LastGoodMB))

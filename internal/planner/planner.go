@@ -8,6 +8,7 @@ import (
 
 	"junkmaxxer/internal/chunk"
 	"junkmaxxer/internal/policy"
+	"junkmaxxer/internal/rules"
 	"junkmaxxer/internal/store"
 	"junkmaxxer/internal/task"
 )
@@ -18,11 +19,7 @@ const gb = int64(1) << 30
 // to need perJobMB, so the RAM left after kept resident caches (RAM budget - cache_reserve_mb)
 // caps the count. It never returns less than 1.
 func Jobs(p policy.Policy, perJobMB int64) int {
-	cpu := max(runtime.NumCPU()-1, 1)
-	if perJobMB > 0 {
-		cpu = min(cpu, int(p.JobRAMMB()/perJobMB))
-	}
-	return max(cpu, 1)
+	return int(rules.Jobs(int64(runtime.NumCPU()), p.JobRAMMB(), perJobMB))
 }
 
 // Host builds the device's offer for a manifest from the policy.

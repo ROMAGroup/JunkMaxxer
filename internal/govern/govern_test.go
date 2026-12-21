@@ -139,3 +139,26 @@ func TestCmdScriptSkipsValuesItCannotQuote(t *testing.T) {
 		t.Fatalf("%q %v", got, err)
 	}
 }
+
+func TestServiceThrottleScalesDerivedJobsButNotExplicitOnes(t *testing.T) {
+	pol := &policy.Policy{RAMBudgetMB: 1 << 20, ScratchBudgetGB: 1}
+	free := Build(pol, nil, Options{PerJobMB: 1}, nil)
+	if free.Jobs < 2 {
+		t.Skip("needs a machine with at least 3 CPUs")
+	}
+	capped := Build(pol, nil, Options{PerJobMB: 1, CapPct: 50, CapWhy: "slow"}, nil)
+	if capped.Jobs >= free.Jobs || capped.Jobs < 1 {
+		t.Fatalf("jobs %d -> %d: a 50%% cap must lower the count and leave at least one", free.Jobs, capped.Jobs)
+	}
+	if n := capped.Notes; len(n) == 0 || !strings.Contains(strings.Join(n, " "), "JunkMaxxer service") {
+		t.Fatalf("the plan must say the service lowered it: %v", n)
+	}
+	explicit := Build(pol, nil, Options{Jobs: free.Jobs, PerJobMB: 1, CapPct: 50}, nil)
+	if explicit.Jobs != free.Jobs {
+		t.Fatalf("-jobs %d is the operator's choice and must not be scaled, got %d", free.Jobs, explicit.Jobs)
+	}
+	measured := Build(pol, nil, Options{Jobs: free.Jobs, Measured: true, PerJobMB: 1, CapPct: 50}, nil)
+	if measured.Jobs >= free.Jobs {
+		t.Fatal("a profile's job count is scaled while the machine is slow")
+	}
+}

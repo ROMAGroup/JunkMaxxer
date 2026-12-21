@@ -144,6 +144,9 @@ type runCtx struct {
 	work      string // this run's own scratch folder
 	reportDir string
 	pressure  int64 // MB the pressure phases may hold
+	// measuredRAM is 80% of what the ramp phase of this same run held before pressure began; 0 if
+	// the ramp did not run or found no knee.
+	measuredRAM int64
 }
 
 func (c *runCtx) logf(format string, a ...any) { fmt.Fprintf(c.cfg.Log, format+"\n", a...) }
@@ -359,6 +362,9 @@ type RampResult struct {
 	LastGoodMB int        `json:"last_good_mb"`      // most memory held with no sign of pressure
 	ReachedMax bool       `json:"reached_max"`       // the ramp hit its limit without finding a knee
 	Killed     bool       `json:"killed"`            // the worker died mid-ramp (the OS killed it, or it timed out)
+	// Gradual: the knee was a sustained rise in the cost of new memory, not a stall. The OS was
+	// making room by writing other programs' memory out (fast swap, or memory compression).
+	Gradual bool `json:"gradual,omitempty"`
 }
 
 func phaseRamp(c *runCtx) (any, []string, error) {
@@ -382,6 +388,15 @@ func phaseRamp(c *runCtx) (any, []string, error) {
 			res.ReachedMax = true
 		case s.Knee:
 			res.KneeMB = s.HeldMB
+			if s.KneeAtMB > 0 { // found by the sustained-cost rule: it began a few steps back
+				res.KneeMB, res.Gradual = s.KneeAtMB, true
+				res.LastGoodMB = 0
+				for _, p := range res.Steps {
+					if p.HeldMB < s.KneeAtMB {
+						res.LastGoodMB = p.HeldMB
+					}
+				}
+			}
 			res.Steps = append(res.Steps, s)
 		default:
 			res.LastGoodMB = s.HeldMB
@@ -390,8 +405,13 @@ func phaseRamp(c *runCtx) (any, []string, error) {
 	}); err != nil {
 		return nil, nil, err
 	}
+	if res.KneeMB > 0 && res.LastGoodMB > 0 {
+		c.measuredRAM = floor256(float64(res.LastGoodMB) * 0.8)
+	}
 	var notes []string
 	switch {
+	case res.KneeMB > 0 && res.Gradual:
+		notes = append(notes, fmt.Sprintf("from %d MB held, new memory cost clearly more than before, step after step: the OS was making room by pushing other programs' memory out. %d MB was the most held before that. Revisiting held memory stayed fast, which is how a fast pagefile or memory compression hides this", res.KneeMB, res.LastGoodMB))
 	case res.KneeMB > 0:
 		notes = append(notes, fmt.Sprintf("swapping began at %d MB held; %d MB was the most held with no sign of it", res.KneeMB, res.LastGoodMB))
 	case res.ReachedMax:
@@ -432,6 +452,16 @@ func phaseOversub(c *runCtx, units, govJobs, rawJobs int) (any, []string, error)
 		}
 		return r, found, nil
 	}
+	// The declared budget can be wrong; that is one of the things this test exists to find. If the
+	// ramp just measured less than the budget allows, the "governed" side runs at what was
+	// measured, so the comparison is governed-as-it-should-be against ungoverned.
+	var pre []string
+	if c.measuredRAM > 0 {
+		if m := int(max(c.measuredRAM/int64(c.sz.unitMB), 1)); m < govJobs {
+			pre = append(pre, fmt.Sprintf("the policy budget allows %d jobs of %d MB, but the ramp in this run measured room for %d: the governed side ran with %d", govJobs, c.sz.unitMB, m, m))
+			govJobs = m
+		}
+	}
 	// Governed first: it is the safe one, and its time sets how long the ungoverned run may take.
 	gov, ok, err := run("build-governed", govJobs, 30*time.Minute)
 	if err != nil {
@@ -447,7 +477,7 @@ func phaseOversub(c *runCtx, units, govJobs, rawJobs int) (any, []string, error)
 	if err != nil {
 		return res, nil, err
 	}
-	var notes []string
+	notes := pre
 	if !res.RawFinished {
 		res.GovernedWins = true // RawVsGovPct stays 0: there is no time to compare; RawFinished=false carries the meaning
 		notes = append(notes, fmt.Sprintf("ungoverned (%d jobs, %d MB peak) did not finish within %.0fs, 10x the governed time, and was stopped: governing is what makes this workload finish", rawJobs, res.Raw.PeakMB, limit.Seconds()))

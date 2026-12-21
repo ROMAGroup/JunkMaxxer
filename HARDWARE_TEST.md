@@ -95,7 +95,7 @@ About 30 minutes, with a 10-minute all-core load. Use it when `standard` shows t
 | `cpu` scaling far below thread count | Shared cores, slow efficiency cores, or a power limit | Don't run more CPU-bound jobs than the scaling figure |
 | `thermal` decay above 10% | Sustained load is throttled | Fewer jobs for long builds; performance power mode; cooling |
 | `disk` fsync above 8 ms | Rotational, USB/SD or network storage | Avoid clean rebuilds and many small synced writes; move the workspace to faster local disk |
-| `ramknee` knee found | Swapping began at that amount | Use the recommended `ram_budget_mb` (80% of the last good amount) |
+| `ramknee` knee found | Past that amount the OS swaps, or evicts other programs to make room | Use the recommended `ram_budget_mb` (80% of the last good amount) |
 | `ramknee` reached max | No pressure up to the ceiling | The budget can go higher; raise `-pressure-max-mb` only if RAM really is installed |
 | `ramknee` killed | The OS killed the worker (typical with no swap) | Use the recommended budget (70% of the last good amount) |
 | `oversub` governed wins | Ungoverned thrashed | Keep governing; this is the case JunkMaxxer exists for |
@@ -112,14 +112,21 @@ About 30 minutes, with a 10-minute all-core load. Use it when `standard` shows t
 
 ## Status
 
-Checked on the development box (Windows 11, 24 threads, 2026-12-21), small tests only:
+First real run: 2026-12-21, standard scale with pressure phases, on a 12-core/24-thread laptop with 32 GB RAM and an NVMe disk, Windows 11, with the usual programs open (about 3.5 GB free).
 
-| Check | Result |
+| Phase | Result |
 |---|---|
-| `go test ./...` (20 packages, includes hwtest at toy sizes) | pass |
-| `jm hwtest -scale standard -allow-pressure` (plan only) | prints the plan, runs nothing |
-| `jm hwtest -scale smoke -run` (16 MB memory, 8 MB disk, 4 MB task, no pressure) | 6 phases ok, 2 skipped, 2 s, work folder removed |
-| Pressure phases in unit tests (32 MB ceiling, 4 MB jobs) | ramp reaches its limit with no knee; governed and ungoverned builds both finish |
-| `jm tune`, `jm probe`, `jm policy init/set` through the binary | work |
+| `cpu` | 12.7x scaling on 24 threads: about 13 useful CPU-bound jobs |
+| `thermal` | -6% over 2 minutes of all-core load: no throttling at that duration |
+| `memory` | random access 397x the cost of sequential over 256 MB |
+| `disk` | 814 MB/s write, fsync 1.1 ms median |
+| `ramknee` (as first written) | **wrong answer**: "held 31.7 GB with no sign of swapping", recommended a 25 GB budget |
+| `ramknee` (after the fix below) | knee at 11.3 GB, stopped 13 s in; recommended 8.7 GB |
+| `oversub` | governed 8.7 s, ungoverned 9.2 s (+5%): no thrash on this machine at these sizes |
+| `logflood`, `chunk` | ok |
 
-Not checked: any `standard` or `full` run; a ramp that actually finds a knee; an ungoverned build that actually thrashes; an OS killing a worker; any OS other than Windows (CI runs the smoke scale on Linux and macOS, but CI was not run from this machine).
+**What the run found wrong, and what changed.** The ramp looked for a stall: a revisit of held memory overrunning, or a fill four times slower. On this machine neither happened. Windows kept the ramp's own pages in RAM and made room by writing 21 GB of *other programs'* memory to an NVMe pagefile, fast enough that each step was only 1.4x to 4x slower. The recorded data showed it plainly: new memory cost about 1.0 ms/MB up to 6.9 GB held, and 1.4 or more from then on. The ramp now has a second rule for this gradual kind of knee (the cost of new memory, measured against the same fill into memory already held, stays above 1.3x its early level for three steps), and stops there. The recorded data is a regression test (`knee_test.go`). `oversub` now governs from what the ramp just measured when that is less than the declared budget.
+
+What that means for reading a result: the RAM figure is what could be taken *without pushing other programs out* at that moment. It moved from about 6.9 GB to 11 GB between the two runs only because the first run had already evicted the other programs. Run it in the state you normally work in, and prefer the lower figure.
+
+Not checked: a `full` run; a machine with slow swap or none (the stall rule and the "killed" path have only run in unit tests); an ungoverned build that actually thrashes (it did not here: 12 GB of jobs fit once other programs were evicted); any OS other than Windows beyond the smoke scale in CI.

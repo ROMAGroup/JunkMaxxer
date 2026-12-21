@@ -1,0 +1,9 @@
+name = "junkmaxxer"
+defaultTargets = ["JunkMaxxer", "vectors"]
+
+[[lean_lib]]
+name = "JunkMaxxer"
+
+[[lean_exe]]
+name = "vectors"
+root = "Vectors"

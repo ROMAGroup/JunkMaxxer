@@ -85,6 +85,8 @@ func Build(home string, perJobMB int64) Report {
 			"jm tune -name N -- <cmd> -> find the job count this workload really runs fastest at; then jm exec -profile N -- <cmd>.",
 			"jm hwtest          -> the full hardware test (operator): prints its plan; -run executes; recommends policy values from measurements.",
 			"jm directive       -> the directive (set in stone); every action must serve it.",
+			"jm check           -> THE gate for your work: vet + tests + proofs together, signed receipt. Never edit tests or proofs to pass it (they are sealed); INCOMPLETE is not a pass.",
+			"jm daemon status   -> what the background service measured and found on this machine; jm evolve list -> what it proposed or changed. Operator-only: jm on/off, jm agent, jm evolve auto.",
 			"jm context         -> this full context for the agent (device/policy/guidance).",
 			"jm env             -> parallelism/thread-pool caps derived from policy (GOFLAGS -p, MAKEFLAGS, CARGO_BUILD_JOBS, OMP_NUM_THREADS, ...).",
 			"jm exec -- <cmd>   -> run a build/test under those caps; full output to a log file, only the tail printed; CPU-vs-waiting diagnosis.",

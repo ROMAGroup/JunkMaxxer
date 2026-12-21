@@ -30,7 +30,7 @@ func cmdVersion(_ []string) error {
 	return nil
 }
 
-const version = "0.2.0"
+const version = "0.3.0"
 
 func cmdProbe(args []string) error {
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)

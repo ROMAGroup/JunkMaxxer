@@ -345,3 +345,7 @@ func diskHint(fsyncMs float64) string {
 		return "fast durable writes (NVMe/SSD are typical, or the system acknowledges fsync from a write cache)"
 	}
 }
+
+// Single returns one thread's hashing rate in MB/s over dur. It is the cheapest probe here: one
+// core for dur. The background watcher uses it to notice the machine slowing down.
+func Single(dur time.Duration) float64 { return cpuRate(dur, 1) }

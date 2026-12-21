@@ -18,6 +18,8 @@ JunkMaxxer is a playbook for turning low-spec/"crappy" hardware into a reliable 
 - [`BASELINE.md`](BASELINE.md) — template for recording machine specs and before/after benchmarks.
 - [`NOTES.md`](NOTES.md) — short practical notes and rules of thumb.
 - [`HARDWARE_TEST.md`](HARDWARE_TEST.md) — runbook for the full hardware test (`jm hwtest`): the next step.
+- [`SERVICE.md`](SERVICE.md) — the always-on background service: the two switches, what it detects, what it may change, and the agent.
+- [`proofs/`](proofs/README.md) — Lean 4 proofs about the decision core, and the vectors that tie them to the Go code.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — the `jm` toolkit: stack choice, components, exam format, grading pipeline, anti-cheat layers and their limits.
 
 ## Toolkit (`jm`)
@@ -70,9 +72,20 @@ bin/jm mcp -role agent             # the same context and read-only tools over M
 
 Safety defaults: work areas are protected by default, only JunkMaxxer-owned disposable areas can be deleted, protected paths are never removed, and anything that deletes or stops something is a dry run until confirmed with its token.
 
+## Always on
+
+```
+jm daemon install -apply    # start the background service at sign-in (per-user; shows its plan without -apply)
+jm on                       # master switch; jm off idles everything
+jm agent on                 # optional: a model proposes the corrections (subscription CLI or API key)
+jm check                    # vet + tests + proofs together, cheat-resistant, signed receipt
+```
+
+The service samples the machine by timing a tenth of a second of work every few minutes, detects slowdowns and settings that cost time, and corrects JunkMaxxer's own settings from a closed, bounded list of reversible actions. A change that affects running work is kept only if your canary command measurably got faster. The agent has its own switch and never runs while JunkMaxxer is off. Details and limits: [`SERVICE.md`](SERVICE.md).
+
 ## Status
 
-Built and passing its tests. **Not yet run at full size on real low-spec hardware**: that is the next step, and [`HARDWARE_TEST.md`](HARDWARE_TEST.md) is the runbook for it. One thing already measured on a development machine: capping jobs on a workload that fits in RAM makes it slower (3.2x in one case), so size `-per-job-mb` to the workload or use `jm tune`.
+Built and passing its tests. The Lean proofs are machine-checked (see [`proofs/README.md`](proofs/README.md)). The hardware test has had one real run, on a 32 GB laptop, which found and fixed a flaw in its own memory ramp ([`HARDWARE_TEST.md`](HARDWARE_TEST.md), Status). **It has not been run on real low-spec hardware yet.** One thing already measured on a development machine: capping jobs on a workload that fits in RAM makes it slower (3.2x in one case), so size `-per-job-mb` to the workload or use `jm tune`.
 
 ## The idea
 
