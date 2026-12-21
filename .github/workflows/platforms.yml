@@ -62,39 +62,6 @@ jobs:
       - run: JM_HOME="$RUNNER_TEMP/jm-home" "$RUNNER_TEMP/jm-ci" check seal
       - run: JM_HOME="$RUNNER_TEMP/jm-home" "$RUNNER_TEMP/jm-ci" check -strict
 
-      # Not a pass/fail step: it prints what running judged code in a container costs here, so
-      # the overhead is a measured number and regressions in it are visible in the log.
-      - name: measure what the container costs
-        shell: bash
-        run: |
-          set -eu
-          export JM_HOME="$RUNNER_TEMP/jm-home"
-          jm="$RUNNER_TEMP/jm-ci"
-          work="$RUNNER_TEMP/box-work"
-          ms() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
-          echo "== container start: 5 x (jm box -- true), ms"
-          for i in 1 2 3 4 5; do s=$(date +%s%N); "$jm" box -dir "$work" -- true; ms "$s"; done
-          echo "== jm check on the fixture: direct, then container twice"
-          "$jm" judge set -mode none
-          "$jm" check seal -dir "$work/repo"
-          "$jm" check -dir "$work/repo" | tail -4 || true
-          "$jm" judge set -mode container -image "$JM_TEST_CONTAINER_GO_IMAGE"
-          "$jm" check -dir "$work/repo" | tail -4 || true
-          "$jm" check -dir "$work/repo" | tail -4 || true
-          echo "== jm lab try: direct, then container"
-          for d in app app-fast; do
-            mkdir -p "$work/$d"
-            printf 'module app\n\ngo 1.22\n' > "$work/$d/go.mod"
-          done
-          prog() { printf 'package main\n\nimport "fmt"\n\nfunc main() {\n\tx := uint64(1)\n\tfor i := 0; i < %s; i++ {\n\t\tx = x*6364136223846793005 + 1442695040888963407\n\t}\n\tfmt.Println(x != 0)\n}\n' "$1"; }
-          prog 600000000 > "$work/app/main.go"
-          prog 300000000 > "$work/app-fast/main.go"
-          "$jm" lab add -name app -dir "$work/app" -build "go build -o app ." -- ./app
-          "$jm" judge set -mode none
-          "$jm" lab try app -label direct -dir "$work/app-fast" || true
-          "$jm" judge set -mode container -image "$JM_TEST_CONTAINER_GO_IMAGE"
-          "$jm" lab try app -label contained -dir "$work/app-fast" || true
-
   cross-compile:
     name: cross-compile every Go target
     runs-on: ubuntu-latest
@@ -166,3 +133,36 @@ jobs:
           grep -Eq 'PASS +go test' "$RUNNER_TEMP/once.txt"
           grep -q 'judged commands ran: container' "$RUNNER_TEMP/once.txt"
           "$jm" judge verify "$RUNNER_TEMP"/jm-spool/results/*.json
+      # Not a pass/fail step: it prints what running judged code in a container costs here, so
+      # the overhead is a measured number and regressions in it are visible in the log.
+      - name: measure what the container costs
+        shell: bash
+        run: |
+          set -eu
+          export JM_HOME="$RUNNER_TEMP/jm-home"
+          jm="$RUNNER_TEMP/jm-ci"
+          work="$RUNNER_TEMP/box-work"
+          ms() { echo $(( ($(date +%s%N) - $1) / 1000000 )); }
+          echo "== container start: 5 x (jm box -- true), ms"
+          for i in 1 2 3 4 5; do s=$(date +%s%N); "$jm" box -dir "$work" -- true; ms "$s"; done
+          echo "== jm check on the fixture: direct, then container twice"
+          "$jm" judge set -mode none
+          "$jm" check seal -dir "$work/repo"
+          "$jm" check -dir "$work/repo" | tail -4 || true
+          "$jm" judge set -mode container -image "$JM_TEST_CONTAINER_GO_IMAGE"
+          "$jm" check -dir "$work/repo" | tail -4 || true
+          "$jm" check -dir "$work/repo" | tail -4 || true
+          echo "== jm lab try: direct, then container"
+          for d in app app-fast; do
+            mkdir -p "$work/$d"
+            printf 'module app\n\ngo 1.22\n' > "$work/$d/go.mod"
+          done
+          prog() { printf 'package main\n\nimport "fmt"\n\nfunc main() {\n\tx := uint64(1)\n\tfor i := 0; i < %s; i++ {\n\t\tx = x*6364136223846793005 + 1442695040888963407\n\t}\n\tfmt.Println(x != 0)\n}\n' "$1"; }
+          prog 600000000 > "$work/app/main.go"
+          prog 300000000 > "$work/app-fast/main.go"
+          "$jm" lab add -name app -dir "$work/app" -build "go build -o app ." -- ./app
+          "$jm" judge set -mode none
+          "$jm" lab try app -label direct -dir "$work/app-fast" || true
+          "$jm" judge set -mode container -image "$JM_TEST_CONTAINER_GO_IMAGE"
+          "$jm" lab try app -label contained -dir "$work/app-fast" || true
+

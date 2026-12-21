@@ -162,6 +162,11 @@ type Options struct {
 }
 
 func dir(home, root string) string {
+	// The same folder can be spelled several ways (a link, or a Windows short name such as
+	// RUNNER~1). The seal and the receipts must be found under every spelling.
+	if r, err := store.Resolve(root); err == nil {
+		root = r
+	}
 	h := sha256.Sum256([]byte(strings.ToLower(filepath.ToSlash(root))))
 	return filepath.Join(home, "gate", hex.EncodeToString(h[:8]))
 }
@@ -458,8 +463,11 @@ func (w where) notRun(err error, tool string) string {
 	switch {
 	case errors.As(err, &se):
 		return "NOT run: the sandbox could not start it: " + se.Error()
-	case errors.As(err, &start):
-		return "NOT run: the container engine could not be started: " + start.Error()
+	case errors.As(err, &start), !errors.As(err, &exit):
+		// Anything that is not an exit status means no process ran at all. Which error type a
+		// missing program produces differs between systems (an exec.Error on one, a path error
+		// on another), so the test is "did it exit", not "which error was it".
+		return "NOT run: the container engine could not be started: " + err.Error()
 	case errors.As(err, &exit) && exit.ExitCode() == 125:
 		return "NOT run: the container engine reported an error of its own (is it running, and is the image pulled?)"
 	case errors.As(err, &exit) && (exit.ExitCode() == 126 || exit.ExitCode() == 127):
