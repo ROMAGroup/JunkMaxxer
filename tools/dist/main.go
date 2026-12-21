@@ -71,7 +71,15 @@ func build(target, outDir string) (string, error) {
 	var args []string
 	var msg string
 	if goos == "ios" {
-		args = []string{"build", "./internal/..."}
+		// Library packages only, by name: a `main` package under internal/ (a test helper
+		// program, for instance) would have to be linked, which iOS cannot do without cgo.
+		// Listed for the host, not for iOS: go list itself refuses an iOS tree that holds a main
+		// package, and this module has no per-OS files, so the list is the same.
+		out, err := exec.Command("go", "list", "-f", `{{if ne .Name "main"}}{{.ImportPath}}{{end}}`, "./internal/...").Output()
+		if err != nil {
+			return "go list failed", err
+		}
+		args = append([]string{"build"}, strings.Fields(string(out))...)
 		msg = "library packages only"
 	} else {
 		name := fmt.Sprintf("jm-%s-%s", goos, goarch)
