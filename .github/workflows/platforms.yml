@@ -14,6 +14,10 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # The shared ROMA check: required files, agent files that only import AGENTS.md, links, no names.
+  repo-standard:
+    uses: ROMAGroup/DevelopmentHandbook/.github/workflows/repo-standard.yml@main
+
   test:
     name: test on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -225,7 +229,7 @@ jobs:
 
   # Fails the run when a job is too slow or a job it needs failed.
   budget:
-    needs: [test, proofs, cross-compile, container, container-cost]
+    needs: [repo-standard, test, proofs, cross-compile, container, container-cost]
     if: ${{ !cancelled() }}
     permissions:
       actions: read

@@ -84,6 +84,9 @@ This repo is primarily a playbook + operating instructions. Treat performance as
 - If a tweak helped, add it to `WORKSTATION_PLAYBOOK.md`.
 - If a tweak is risky or machine-specific, note prerequisites and rollback steps.
 
+### Giving tuning advice
+- Follow section 8 of [`WORKSTATION_PLAYBOOK.md`](WORKSTATION_PLAYBOOK.md): what it changes, the mechanism, the command, how to verify, how to roll back.
+
 ## Safety & boundaries
 
 - **Do not** run destructive cleanup (`rm -rf`, disk cleanup, registry edits) without explicit user confirmation and a clear scope.
@@ -104,7 +107,7 @@ This repo is primarily a playbook + operating instructions. Treat performance as
 - `DIRECTIVE.md` — the directive, its rules and its lock.
 - `README.md` — project overview.
 - `AGENTS.md` — this file (source of truth for agent behavior).
-- `CLAUDE.md` / `GEMINI.md` — model-specific entry points.
+- `CLAUDE.md` / `GEMINI.md` — only import this file; never edit them.
 - `WORKSTATION_PLAYBOOK.md` — practical tuning and triage steps.
 - `BASELINE.md` — template for recording machine specs and measurements.
 - `HARDWARE_TEST.md` — runbook for the full hardware test (`jm hwtest`). Operator-run: its pressure phases make the machine stutter, so an agent prints the plan and asks before adding `-run -allow-pressure`.
