@@ -81,10 +81,12 @@ jobs:
       - run: JM_HOME="$RUNNER_TEMP/jm-home" "$RUNNER_TEMP/jm-ci" check -strict
 
   cross-compile:
-    name: cross-compile every Go target (${{ matrix.part }} of 3)
+    name: cross-compile (${{ matrix.part }} of 3)
     runs-on: ubuntu-latest
     # Every target rebuilds the standard library, so one job took over 8 minutes. Three parts
-    # keep each job inside the 5-minute budget; together they still cover every target.
+    # keep each job inside the 5-minute budget; together they still try every target in
+    # `go tool dist list`. Five give no program: three Android ones are skipped, and for iOS only
+    # the library packages are built (tools/dist).
     strategy:
       fail-fast: false
       matrix:

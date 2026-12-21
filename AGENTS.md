@@ -24,7 +24,7 @@ go test ./...     # about 20 s
 go build -o bin/jm ./cmd/jm
 ```
 
-CI (`.github/workflows/platforms.yml`) runs these on Linux and Windows, plus the Lean proofs, every cross-compile target and the container tests. macOS runs are paused (studio lead, 2026-12-18): a PR whose change differs there says "macOS: not tested (paused)".
+CI (`.github/workflows/platforms.yml`) runs these on Linux and Windows, plus the Lean proofs, the cross-compile targets and the container tests. macOS runs are paused (studio lead, 2026-12-18): a PR whose change differs there says "macOS: not tested (paused)".
 
 ## Mission
 
