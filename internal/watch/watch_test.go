@@ -47,6 +47,26 @@ func TestSlowdownNeedsAStreakNotOneBadSample(t *testing.T) {
 	}
 }
 
+func TestAMachineThatAlwaysSwingsIsNotReportedSlow(t *testing.T) {
+	// Recorded: single-thread readings on an idle laptop ranged from 1070 to 1940 MB/s.
+	h := hist(20, 1500, 0.5)
+	for i, v := range []float64{1113, 1070, 1827, 1466, 1941, 1789, 1343, 1983, 1281, 950, 1900, 1200, 1750, 1150, 1850, 1300, 1600} {
+		h[i].CPUMBs = v
+	}
+	for i := 17; i < 20; i++ {
+		h[i].CPUMBs = 1000 // under 70% of the median, but this machine has read lower before
+	}
+	if got := detectMachine(h); len(got) != 0 {
+		t.Fatalf("three low-but-ordinary readings on a noisy machine are not a slowdown: %+v", got)
+	}
+	for i := 17; i < 20; i++ {
+		h[i].CPUMBs = 300
+	}
+	if _, ok := kinds(detectMachine(h))["cpu-slowdown"]; !ok {
+		t.Fatal("a fall far outside the usual swing must still be reported")
+	}
+}
+
 func TestDiskLatencyNeedsBothRatioAndFloor(t *testing.T) {
 	h := hist(20, 300, 0.1)
 	for i := 17; i < 20; i++ {

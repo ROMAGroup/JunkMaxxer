@@ -111,6 +111,7 @@ func toolsFor(role Role) []tool {
 		)
 	}
 	all = append(all, agentTaskTools()...)
+	all = append(all, reportTools()...)
 	if role == RoleOperator {
 		all = append(all, operatorTaskTools()...)
 	}

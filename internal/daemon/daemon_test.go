@@ -63,7 +63,7 @@ func (w *world) deps() Deps {
 			return watch.Sample{Time: w.now, CPUMBs: w.cpu, FsyncMs: 0.5, CostMs: 150}, nil
 		},
 		NewAgent: func(control.Agent) (agent.Client, error) { return w.agent, w.agentErr },
-		Canary:   func(string, control.Canary) func() (int64, bool) { return nil },
+		Canary:   func(string, control.Canary) func() ([]float64, bool) { return nil },
 		Log:      &w.log,
 	}
 }

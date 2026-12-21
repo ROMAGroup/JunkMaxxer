@@ -123,10 +123,9 @@ func (c Control) normalize() (Control, error) {
 	if c.Agent.Model == "" {
 		c.Agent.Model = DefaultModel
 	}
-	if c.Canary.Runs <= 0 {
-		c.Canary.Runs = 3
-	}
-	c.Canary.Runs = min(c.Canary.Runs, 9)
+	// Five runs a side is the fewest at which a real speed-up can be told from chance at the 5%
+	// level (see internal/stats), so the canary never does fewer.
+	c.Canary.Runs = int(rules.Clamp(int64(c.Canary.Runs), 5, 12))
 	return c, nil
 }
 

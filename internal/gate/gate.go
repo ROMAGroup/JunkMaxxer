@@ -26,6 +26,27 @@
 // Limit, as elsewhere in this toolkit: an agent running as the same OS user can read JM_HOME and
 // so could forge a seal or receipt. Run it as a separate user (or keep JM_HOME on media the agent
 // cannot read) when that matters. See ARCHITECTURE.md.
+//
+// The tests and proof tools that the gate starts execute the repository's own code. Where they
+// run is decided by internal/sandbox (Options.Sandbox, else the home's sandbox.json). By default
+// that is directly on this machine, as before. In container mode `go vet`, `go test` and the
+// `lake` commands run inside the configured image, with no network and none of this process's
+// environment:
+//
+//   - The repository is mounted read-only. Nothing is written back to it, so Go's caches live in
+//     the container's own throwaway layer: every check starts from the caches baked into the
+//     image and nothing a judged test writes survives to influence a later check. The price is
+//     that whatever the image has not prebuilt is compiled again on each check. Tests that write
+//     into the source tree fail; modules the repository needs must be vendored or already in the
+//     image's module cache.
+//   - Lake can only build inside the project folder, so the proofs are copied (without .lake) to
+//     a scratch folder that is mounted read-write, built there from nothing, and thrown away.
+//     The image must hold the Lean toolchain that proofs/lean-toolchain pins.
+//   - A command the sandbox could not start (no engine, image not pulled, tool not in the image)
+//     is reported as unchecked with the reason. It is never run on the host instead.
+//
+// The seal, the scans, the tree hash and the comparison of the vectors stay in this process.
+// See JUDGE.md for what the container does and does not protect.
 package gate
 
 import (
@@ -38,6 +59,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -49,6 +71,7 @@ import (
 	"sync"
 	"time"
 
+	"junkmaxxer/internal/sandbox"
 	"junkmaxxer/internal/seal"
 	"junkmaxxer/internal/store"
 )
@@ -114,7 +137,10 @@ type Receipt struct {
 	Sealed    bool      `json:"sealed"`
 	WallSec   float64   `json:"wall_sec"`
 	SerialSec float64   `json:"sum_of_checks_sec"` // what running them one after another would cost
-	MAC       string    `json:"mac,omitempty"`
+	// Sandbox says where the repository's code was executed, when that was not directly on the
+	// judge's machine. It is empty for a direct run, so those receipts read as they always did.
+	Sandbox string `json:"sandbox,omitempty"`
+	MAC     string `json:"mac,omitempty"`
 }
 
 type sealFile struct {
@@ -130,6 +156,9 @@ type Options struct {
 	Serial     bool // run the checks one after another (to measure what running them together saves)
 	LookPath   func(string) (string, error)
 	Timeout    time.Duration
+	// Sandbox is where the commands that execute the repository's code run. nil means: as the
+	// home is configured (sandbox.json), which without that file is directly on this machine.
+	Sandbox *sandbox.Sandbox
 }
 
 func dir(home, root string) string {
@@ -387,6 +416,60 @@ func run(ctx context.Context, dir string, argv ...string) (out []byte, err error
 	return buf.Bytes(), err
 }
 
+// where is the place the repository's code is executed: directly, or through the sandbox.
+type where struct{ sb *sandbox.Sandbox }
+
+func (w where) contained() bool { return w.sb != nil && w.sb.Contained() }
+
+// errSandbox marks a command that was never started, because the sandbox refused or could not
+// build it.
+type errSandbox struct{ error }
+
+// run executes argv in dir. Contained, the command line is the engine's, and the container sees
+// only the listed mounts. If the context ends first, the container is removed: killing the
+// engine's client program does not stop it.
+func (w where) run(ctx context.Context, dir string, mounts []sandbox.Mount, argv ...string) ([]byte, error) {
+	if !w.contained() {
+		return run(ctx, dir, argv...)
+	}
+	c, err := w.sb.Command(sandbox.Spec{Argv: argv, Dir: dir, Mounts: mounts})
+	if err != nil {
+		return []byte(err.Error()), errSandbox{err}
+	}
+	out, err := run(ctx, c.Dir, c.Argv...)
+	if ctx.Err() != nil {
+		c.Kill()
+	}
+	return out, err
+}
+
+// notRun explains a contained command that did not get as far as running the tool: the sandbox
+// refused it, the engine failed (the engines exit with 125 for their own errors), or the image
+// does not have the tool (126, 127). Such a check is unchecked, not failed: nothing was learned
+// about the code. Callers ask this only about the first command of a tool, whose exit status the
+// repository's own code does not choose.
+func (w where) notRun(err error, tool string) string {
+	if err == nil || !w.contained() {
+		return ""
+	}
+	var se errSandbox
+	var start *exec.Error
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &se):
+		return "NOT run: the sandbox could not start it: " + se.Error()
+	case errors.As(err, &start):
+		return "NOT run: the container engine could not be started: " + start.Error()
+	case errors.As(err, &exit) && exit.ExitCode() == 125:
+		return "NOT run: the container engine reported an error of its own (is it running, and is the image pulled?)"
+	case errors.As(err, &exit) && (exit.ExitCode() == 126 || exit.ExitCode() == 127):
+		return fmt.Sprintf("NOT run: the container image has no usable `%s`", tool)
+	}
+	return ""
+}
+
+func readOnly(dir string) []sandbox.Mount { return []sandbox.Mount{{Host: dir, ReadOnly: true}} }
+
 func lastLines(b []byte, n int) []string {
 	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n"), "\n")
 	lines = lines[max(0, len(lines)-n):]
@@ -398,9 +481,13 @@ func lastLines(b []byte, n int) []string {
 	return lines
 }
 
-func checkVet(ctx context.Context, root string) Check {
+func checkVet(ctx context.Context, w where, root string) Check {
 	c := Check{Name: "go vet"}
-	out, err := run(ctx, root, "go", "vet", "./...")
+	out, err := w.run(ctx, root, readOnly(root), "go", "vet", "./...")
+	if why := w.notRun(err, "go"); why != "" {
+		c.Status, c.Summary, c.Details = Unchecked, why, lastLines(out, 5)
+		return c
+	}
 	if err != nil {
 		c.Status, c.Summary, c.Details = Fail, "go vet reported problems", lastLines(out, 20)
 		return c
@@ -410,9 +497,13 @@ func checkVet(ctx context.Context, root string) Check {
 }
 
 // checkTests runs the Go tests uncached and counts results from the JSON event stream.
-func checkTests(ctx context.Context, root string, sealed bool) Check {
+func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 	c := Check{Name: "go test"}
-	out, err := run(ctx, root, "go", "test", "-count=1", "-json", "./...")
+	out, err := w.run(ctx, root, readOnly(root), "go", "test", "-count=1", "-json", "./...")
+	if why := w.notRun(err, "go"); why != "" {
+		c.Status, c.Summary, c.Details = Unchecked, why, lastLines(out, 5)
+		return c
+	}
 	var passed, failed, skipped int
 	var failures, tail []string
 	pkgs := map[string]string{}
@@ -506,7 +597,7 @@ func ParseAudit(out string, required []string) (problems []string, seen int) {
 }
 
 // checkProofs builds the Lean project, audits axioms and regenerates the vectors.
-func checkProofs(ctx context.Context, root string, look func(string) (string, error)) []Check {
+func checkProofs(ctx context.Context, w where, root string, look func(string) (string, error)) []Check {
 	build := Check{Name: "lean build"}
 	audit := Check{Name: "proof audit"}
 	vec := Check{Name: "vectors"}
@@ -515,17 +606,39 @@ func checkProofs(ctx context.Context, root string, look func(string) (string, er
 		build.Status, build.Summary = Unchecked, "no proofs/ project here"
 		return []Check{build}
 	}
-	lake, err := look("lake")
-	if err != nil {
-		msg := "Lean is not installed on this machine (no `lake` on PATH), so the proofs were NOT checked here"
-		build.Status, build.Summary = Unchecked, msg
+	unchecked := func(why string) []Check {
+		build.Status, build.Summary = Unchecked, why
 		audit.Status, audit.Summary = Unchecked, "needs Lean"
 		vec.Status, vec.Summary = Unchecked, "needs Lean; the committed vectors were not compared with the Lean definitions"
 		return []Check{build, audit, vec}
 	}
+	// Directly, lake is this machine's and runs in the project folder. Contained, it is the
+	// image's, and it runs in a scratch copy: lake writes its build into the project folder, and
+	// the repository is not writable from a container.
+	lake, dir := "lake", proofs
+	var mounts []sandbox.Mount
+	if w.contained() {
+		scratch, err := copyProofs(proofs)
+		if scratch != "" {
+			defer removeScratch(w, scratch)
+		}
+		if err != nil {
+			return unchecked("the proofs were NOT checked: they could not be copied to a scratch folder for the sandbox: " + err.Error())
+		}
+		dir, mounts = scratch, []sandbox.Mount{{Host: scratch}}
+	} else {
+		var err error
+		if lake, err = look("lake"); err != nil {
+			return unchecked("Lean is not installed on this machine (no `lake` on PATH), so the proofs were NOT checked here")
+		}
+	}
 	t := time.Now()
-	out, err := run(ctx, proofs, lake, "build")
+	out, err := w.run(ctx, dir, mounts, lake, "build")
 	build.Seconds = time.Since(t).Seconds()
+	if why := w.notRun(err, "lake"); why != "" {
+		build.Details = lastLines(out, 5)
+		return unchecked("the proofs were " + why)
+	}
 	if err != nil {
 		build.Status, build.Summary, build.Details = Fail, "the proofs do not check", lastLines(out, 30)
 		audit.Status, audit.Summary = Unchecked, "the build failed"
@@ -535,7 +648,7 @@ func checkProofs(ctx context.Context, root string, look func(string) (string, er
 	build.Status, build.Summary = Pass, "every proof file was accepted by Lean"
 
 	t = time.Now()
-	out, err = run(ctx, proofs, lake, "env", "lean", "Audit.lean")
+	out, err = w.run(ctx, dir, mounts, lake, "env", "lean", "Audit.lean")
 	audit.Seconds = time.Since(t).Seconds()
 	problems, seen := ParseAudit(string(out), RequiredTheorems)
 	switch {
@@ -548,7 +661,7 @@ func checkProofs(ctx context.Context, root string, look func(string) (string, er
 	}
 
 	t = time.Now()
-	out, err = run(ctx, proofs, lake, "exe", "vectors")
+	out, err = w.run(ctx, dir, mounts, lake, "exe", "vectors")
 	vec.Seconds = time.Since(t).Seconds()
 	want, rerr := os.ReadFile(filepath.Join(proofs, "vectors.jsonl"))
 	norm := func(b []byte) string { return strings.TrimSpace(strings.ReplaceAll(string(b), "\r\n", "\n")) }
@@ -565,6 +678,68 @@ func checkProofs(ctx context.Context, root string, look func(string) (string, er
 		vec.Status, vec.Summary = Pass, fmt.Sprintf("%d vectors regenerated by Lean match the committed file the Go tests use", strings.Count(norm(out), "\n")+1)
 	}
 	return []Check{build, audit, vec}
+}
+
+// maxProofCopy bounds the scratch copy. Proof sources are kilobytes; a project that is not is
+// either a mistake or an attempt to fill the judge's disk.
+const maxProofCopy = 256 << 20
+
+// copyProofs copies the proof project, without lake's build folder, into a new scratch folder.
+// Only regular files are copied (a link in the repository is not followed out of it), streamed
+// rather than read into memory, and only up to maxProofCopy in total.
+func copyProofs(proofs string) (string, error) {
+	scratch, err := os.MkdirTemp("", "jm-proofs-")
+	if err != nil {
+		return "", err
+	}
+	left := int64(maxProofCopy)
+	return scratch, filepath.WalkDir(proofs, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(proofs, p)
+		if err != nil {
+			return err
+		}
+		switch {
+		case d.IsDir() && d.Name() == ".lake":
+			return filepath.SkipDir
+		case d.IsDir():
+			return os.MkdirAll(filepath.Join(scratch, rel), 0o755)
+		case !d.Type().IsRegular():
+			return nil
+		}
+		in, err := os.Open(p)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		out, err := os.OpenFile(filepath.Join(scratch, rel), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if err != nil {
+			return err
+		}
+		n, err := io.Copy(out, io.LimitReader(in, left+1))
+		if cerr := out.Close(); err == nil {
+			err = cerr
+		}
+		if left -= n; err == nil && left < 0 {
+			err = fmt.Errorf("the proof project is larger than %d MB", maxProofCopy>>20)
+		}
+		return err
+	})
+}
+
+// removeScratch deletes the scratch copy. Where the engine runs as root (Linux, by default),
+// the build folder a container left behind belongs to root and this user cannot delete it, so
+// the image is asked to. A folder that still cannot be removed is left in the temp folder.
+func removeScratch(w where, scratch string) {
+	if os.RemoveAll(scratch) == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	_, _ = w.run(ctx, scratch, []sandbox.Mount{{Host: scratch}}, "rm", "-rf", ".lake")
+	_ = os.RemoveAll(scratch)
 }
 
 // Vectors regenerates proofs/vectors.jsonl from the Lean definitions. Operator-only: it changes a
@@ -608,10 +783,23 @@ func Run(ctx context.Context, opt Options) (Receipt, string, error) {
 	if err != nil {
 		return Receipt{}, "", err
 	}
+	if opt.Sandbox == nil {
+		// A sandbox.json that cannot be read is an error. Falling back to a direct run would
+		// execute the repository's code on the machine the operator meant to keep it off.
+		sb, err := sandbox.Open(opt.Home)
+		if err != nil {
+			return Receipt{}, "", err
+		}
+		opt.Sandbox = &sb
+	}
+	w := where{sb: opt.Sandbox}
 	ctx, cancel := context.WithTimeout(ctx, opt.Timeout)
 	defer cancel()
 	start := time.Now()
 	rec := Receipt{Time: start.UTC(), Root: root}
+	if w.contained() {
+		rec.Sandbox = opt.Sandbox.Describe()
+	}
 
 	sealCheck, assets, sealed := checkSeal(opt.Home, root, key)
 	rec.Sealed, rec.Assets = sealed && sealCheck.Status == Pass, assets.Digest()
@@ -631,9 +819,9 @@ func Run(ctx context.Context, opt Options) (Receipt, string, error) {
 	}
 	jobs := []func() []Check{
 		func() []Check { return []Check{timed(func() Check { return scanLean(root) })} },
-		func() []Check { return []Check{timed(func() Check { return checkVet(ctx, root) })} },
-		func() []Check { return []Check{timed(func() Check { return checkTests(ctx, root, rec.Sealed) })} },
-		func() []Check { return checkProofs(ctx, root, opt.LookPath) },
+		func() []Check { return []Check{timed(func() Check { return checkVet(ctx, w, root) })} },
+		func() []Check { return []Check{timed(func() Check { return checkTests(ctx, w, root, rec.Sealed) })} },
+		func() []Check { return checkProofs(ctx, w, root, opt.LookPath) },
 	}
 	results := make([][]Check, len(jobs))
 	if opt.Serial {

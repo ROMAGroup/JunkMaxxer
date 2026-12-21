@@ -3,12 +3,17 @@ package gate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"junkmaxxer/internal/sandbox"
+	"junkmaxxer/internal/sandbox/sandboxtest"
+	"junkmaxxer/internal/store"
 )
 
 // fixture is a tiny repository with one passing test and one proof file.
@@ -213,5 +218,181 @@ func TestRepositoryProofSourcesAreClean(t *testing.T) {
 		if !strings.Contains(string(src), "theorem "+parts[2]+" ") {
 			t.Errorf("%s is not stated in %s.lean", name, parts[1])
 		}
+	}
+}
+
+// markerTest adds a test to the fixture that leaves a file behind when it is executed, so a run
+// can be asked afterwards whether the repository's code was ever started on this machine.
+func markerTest(t *testing.T, root string) (marker string) {
+	t.Helper()
+	marker = filepath.Join(t.TempDir(), "the-test-ran-here")
+	write(t, root, "mark_test.go", fmt.Sprintf("package fixture\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMark(t *testing.T) {\n\tif err := os.WriteFile(%q, []byte(\"x\"), 0o644); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n", marker))
+	return marker
+}
+
+func ran(marker string) bool { _, err := os.Stat(marker); return err == nil }
+
+// With container mode set and no way to start a container, the repository's code must not be
+// run on this machine instead. The checks say they were not run, and the verdict is not a pass.
+func TestContainerModeNeverFallsBackToThisMachine(t *testing.T) {
+	t.Run("control: run directly, the marker test does leave its file", func(t *testing.T) {
+		home, root := fixture(t)
+		marker := markerTest(t, root)
+		if r := check(t, home, root); !ran(marker) || status(r, "go test").Status != Pass || r.Sandbox != "" {
+			t.Fatalf("ran=%v, go test %s, sandbox %q: the cases below would prove nothing", ran(marker), status(r, "go test").Status, r.Sandbox)
+		}
+	})
+	cases := []struct {
+		name, want string
+		sb         func(t *testing.T, home string) *sandbox.Sandbox
+	}{
+		{"no engine installed", "neither docker nor podman", func(t *testing.T, home string) *sandbox.Sandbox {
+			return &sandbox.Sandbox{Home: home, LookPath: noLean, Config: sandbox.Config{Mode: sandbox.ModeContainer, Image: "img"}}
+		}},
+		{"the image is not there", "engine reported an error of its own", func(t *testing.T, home string) *sandbox.Sandbox {
+			engine, _ := sandboxtest.FakeEngine(t)
+			return &sandbox.Sandbox{Home: home, LookPath: func(string) (string, error) { return engine, nil },
+				Config: sandbox.Config{Mode: sandbox.ModeContainer, Image: "absent"}}
+		}},
+		{"the engine cannot be started", "could not be started", func(t *testing.T, home string) *sandbox.Sandbox {
+			gone := filepath.Join(t.TempDir(), "no-such-engine")
+			return &sandbox.Sandbox{Home: home, LookPath: func(string) (string, error) { return gone, nil },
+				Config: sandbox.Config{Mode: sandbox.ModeContainer, Image: "img"}}
+		}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home, root := fixture(t)
+			marker := markerTest(t, root)
+			if _, err := Seal(home, root, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			r, _, err := Run(context.Background(), Options{Home: home, Root: root, LookPath: noLean, Sandbox: c.sb(t, home)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ran(marker) {
+				t.Fatal("the repository's test was executed on this machine although container mode was set")
+			}
+			for _, name := range []string{"go vet", "go test"} {
+				if got := status(r, name); got.Status != Unchecked || !strings.Contains(got.Summary, c.want) {
+					t.Errorf("%s: %s %q, want unchecked with %q", name, got.Status, got.Summary, c.want)
+				}
+			}
+			if r.Verdict != "INCOMPLETE" || !strings.HasPrefix(r.Sandbox, "container") {
+				t.Fatalf("verdict %s, sandbox %q", r.Verdict, r.Sandbox)
+			}
+		})
+	}
+
+	t.Run("set in the home, not passed in", func(t *testing.T) {
+		home, root := fixture(t)
+		marker := markerTest(t, root)
+		// The settings come from the home, and so does the search for an engine on PATH. An
+		// empty PATH makes that search fail the same way on machines that do have an engine.
+		t.Setenv("PATH", t.TempDir())
+		if err := sandbox.Save(home, sandbox.Config{Mode: sandbox.ModeContainer, Image: "junkmaxxer.invalid/absent:none"}); err != nil {
+			t.Fatal(err)
+		}
+		r := check(t, home, root)
+		if ran(marker) || status(r, "go test").Status != Unchecked || r.Verdict == "PASS" {
+			t.Fatalf("ran=%v, go test %s, verdict %s", ran(marker), status(r, "go test").Status, r.Verdict)
+		}
+	})
+	t.Run("settings that cannot be read stop the check", func(t *testing.T) {
+		home, root := fixture(t)
+		marker := markerTest(t, root)
+		if err := os.WriteFile(sandbox.Path(home), []byte(`{"mode":"contaner"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Run(context.Background(), Options{Home: home, Root: root, LookPath: noLean}); err == nil || ran(marker) {
+			t.Fatalf("err %v, ran=%v: a damaged sandbox.json must not turn into a direct run", err, ran(marker))
+		}
+	})
+}
+
+// The stand-in engine executes on this machine, so this proves what the gate asks the engine
+// for (which command, which folder, read-only, no network) and that it reads the answer back
+// correctly. It does not prove isolation; the Container tests against a real engine do.
+func TestContainerModeRunsTheChecksThroughTheEngine(t *testing.T) {
+	engine, log := sandboxtest.FakeEngine(t)
+	home, root := fixture(t)
+	if _, err := Seal(home, root, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	sb := &sandbox.Sandbox{Home: home, LookPath: func(string) (string, error) { return engine, nil },
+		Config: sandbox.Config{Mode: sandbox.ModeContainer, Image: "img", MemoryMB: 1024}}
+	r, path, err := Run(context.Background(), Options{Home: home, Root: root, LookPath: noLean, Sandbox: sb})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"seal", "go vet", "go test"} {
+		if c := status(r, name); c.Status != Pass {
+			t.Errorf("%s: %s %s %v", name, c.Status, c.Summary, c.Details)
+		}
+	}
+	if !strings.Contains(r.Sandbox, "image img") || !strings.Contains(r.Sandbox, "network off") {
+		t.Errorf("the receipt must say where the code ran: %q", r.Sandbox)
+	}
+	if _, err := Verify(home, path); err != nil {
+		t.Fatalf("a receipt of a contained run must verify: %v", err)
+	}
+	var vet, test bool
+	for _, c := range sandboxtest.Calls(t, log) {
+		line := strings.Join(c, " ")
+		if !strings.Contains(line, "--network none") || !strings.Contains(line, "--memory 1024m") ||
+			!strings.Contains(line, ":/jm/m0:ro -w /jm/m0 img go ") || strings.Count(line, " -v ") != 1 {
+			t.Errorf("the engine was not asked for a read-only repository, no network and a memory cap: %s", line)
+		}
+		if strings.Contains(strings.ToLower(line), strings.ToLower(filepath.ToSlash(home))) || strings.Contains(strings.ToLower(line), strings.ToLower(home)) {
+			t.Errorf("the home appears in the engine command: %s", line)
+		}
+		vet = vet || strings.HasSuffix(line, " img go vet ./...")
+		test = test || strings.HasSuffix(line, " img go test -count=1 -json ./...")
+	}
+	if !vet || !test {
+		t.Fatalf("go vet through the engine: %v, go test through the engine: %v", vet, test)
+	}
+
+	// A real failure inside the sandbox is still a failure, not "unchecked".
+	write(t, root, "add.go", "package fixture\n\nfunc Add(a, b int) int { return a - b }\n")
+	r, _, err = Run(context.Background(), Options{Home: home, Root: root, LookPath: noLean, Sandbox: sb})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := status(r, "go test"); c.Status != Fail || r.Verdict != "FAIL" {
+		t.Fatalf("broken code judged through the engine: %s %s, verdict %s", c.Status, c.Summary, r.Verdict)
+	}
+}
+
+func TestCopyProofsLeavesOutTheBuildFolderAndLinks(t *testing.T) {
+	src := t.TempDir()
+	write(t, src, "lakefile.toml", "name = \"x\"\n")
+	write(t, src, "X/Main.lean", "theorem two : 1 + 1 = 2 := rfl\n")
+	write(t, src, ".lake/build/big.olean", "built earlier")
+	secret := filepath.Join(t.TempDir(), "outside.txt")
+	write(t, filepath.Dir(secret), "outside.txt", "not part of the proofs")
+	linked := os.Symlink(secret, filepath.Join(src, "link.lean")) == nil // not every system allows it
+	dst, err := copyProofs(src)
+	if dst != "" {
+		defer os.RemoveAll(dst)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rel := range []string{"lakefile.toml", "X/Main.lean"} {
+		want, _ := os.ReadFile(filepath.Join(src, filepath.FromSlash(rel)))
+		if got, err := os.ReadFile(filepath.Join(dst, filepath.FromSlash(rel))); err != nil || string(got) != string(want) {
+			t.Errorf("%s was not copied: %v", rel, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dst, ".lake")); err == nil {
+		t.Error("the build folder was copied: a contained build must start from nothing")
+	}
+	if _, err := os.Lstat(filepath.Join(dst, "link.lean")); linked && err == nil {
+		t.Error("a link was followed out of the repository")
+	}
+	if store.Overlaps(src, dst) {
+		t.Error("the scratch copy must be outside the repository")
 	}
 }

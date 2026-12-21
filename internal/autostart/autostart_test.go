@@ -79,3 +79,36 @@ func TestSystemdAndLaunchdShape(t *testing.T) {
 		}
 	}
 }
+
+func TestCompiledLauncherIsPreferredWhenPresent(t *testing.T) {
+	e := env("wscript")
+	e.Getenv = func(k string) string {
+		if k == "APPDATA" {
+			return "A"
+		}
+		return ""
+	}
+	exe := filepath.Join("H", "service", "jm-service.exe")
+	e.IsFile = func(p string) bool { return p == filepath.Join("H", "service", "jm-launch.exe") }
+	got, err := Pick(Detect(e, exe, ""), "windows-startup")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.CopyFrom == "" || got.Content != "" || !strings.HasSuffix(got.File, "junkmaxxer-launch.exe") {
+		t.Fatalf("%+v", got)
+	}
+	if len(got.Stale) != 1 || !strings.HasSuffix(got.Stale[0], "junkmaxxer.vbs") || got.Start[0] != got.File {
+		t.Fatalf("the script it replaces must be listed for removal, and it starts itself: %+v", got)
+	}
+	// With an explicit JM_HOME the compiled launcher cannot know where home is: use the script.
+	got, _ = Pick(Detect(e, exe, "D:/elsewhere"), "windows-startup")
+	if got.CopyFrom != "" || !strings.Contains(got.Content, "JM_HOME") {
+		t.Fatalf("%+v", got)
+	}
+	// Without the launcher built, nothing changes.
+	e.IsFile = func(string) bool { return false }
+	got, _ = Pick(Detect(e, exe, ""), "windows-startup")
+	if got.CopyFrom != "" || !strings.HasSuffix(got.File, "junkmaxxer.vbs") {
+		t.Fatalf("%+v", got)
+	}
+}

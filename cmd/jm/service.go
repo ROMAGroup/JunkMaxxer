@@ -334,8 +334,10 @@ func cmdDaemon(args []string) error {
 		if _, err := os.Stat(e.File); err != nil {
 			return errors.New("the service is not installed yet: jm daemon install -apply")
 		}
-		if out, err := exec.Command(e.Start[0], e.Start[1:]...).CombinedOutput(); err != nil {
-			return fmt.Errorf("%s: %w: %s", strings.Join(e.Start, " "), err, strings.TrimSpace(string(out)))
+		// No pipes: the service is a descendant of this command and would inherit them, and
+		// waiting for a pipe the service holds open means waiting for the service to exit.
+		if err := exec.Command(e.Start[0], e.Start[1:]...).Run(); err != nil {
+			return fmt.Errorf("%s: %w", strings.Join(e.Start, " "), err)
 		}
 		if !waitFor(15*time.Second, func() bool { _, alive := daemon.Running(home, time.Now()); return alive }) {
 			return fmt.Errorf("the launcher ran but the service did not report in within 15s; see %s", daemon.LogPath(home))
@@ -357,7 +359,7 @@ func cmdDaemon(args []string) error {
 		bin, _ := serviceBinary(home)
 		exe, _ := os.Executable()
 		if args[0] == "uninstall" {
-			fmt.Printf("Launcher: %s\nWould stop the service, then remove %s\n", e.Kind, e.File)
+			fmt.Printf("Launcher: %s\nWould stop the service, then remove %s (and %v if present)\n", e.Kind, e.File, e.Stale)
 			for _, c := range e.Disable {
 				fmt.Println("and run:", strings.Join(c, " "))
 			}
@@ -373,15 +375,26 @@ func cmdDaemon(args []string) error {
 					fmt.Printf("warning: %s: %v: %s\n", strings.Join(c, " "), err, strings.TrimSpace(string(out)))
 				}
 			}
-			if err := os.Remove(e.File); err != nil && !errors.Is(err, os.ErrNotExist) {
-				return err
+			for _, f := range append([]string{e.File}, e.Stale...) {
+				if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
 			}
 			fmt.Println("removed. The service will no longer start at sign-in. Settings and history in", home, "are untouched.")
 			return nil
 		}
 		fmt.Printf("Launcher: %s (%s)\n", e.Kind, e.Note)
 		fmt.Printf("Would copy %s\n        to %s (the service's own copy)\n", exe, bin)
-		fmt.Printf("Would write %s:\n\n%s\n", e.File, indent(e.Content))
+		if e.CopyFrom != "" {
+			fmt.Printf("Would copy the compiled launcher %s\n        to %s\n", e.CopyFrom, e.File)
+		} else {
+			fmt.Printf("Would write %s:\n\n%s\n", e.File, indent(e.Content))
+		}
+		for _, f := range e.Stale {
+			if _, err := os.Stat(f); err == nil {
+				fmt.Println("Would remove the launcher it replaces:", f)
+			}
+		}
 		fmt.Println("Then start it with:", strings.Join(e.Start, " "))
 		fmt.Println("Per-user only: no administrator rights, no system-wide setting. Undo: jm daemon uninstall -apply")
 		if !*apply {
@@ -397,8 +410,17 @@ func cmdDaemon(args []string) error {
 		if err := os.MkdirAll(filepath.Dir(e.File), 0o755); err != nil {
 			return err
 		}
-		if err := store.WriteFileAtomic(e.File, []byte(e.Content), 0o644); err != nil {
+		if e.CopyFrom != "" {
+			if err := copyFile(e.CopyFrom, e.File); err != nil {
+				return fmt.Errorf("copy the launcher: %w", err)
+			}
+		} else if err := store.WriteFileAtomic(e.File, []byte(e.Content), 0o644); err != nil {
 			return err
+		}
+		for _, f := range e.Stale {
+			if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 		fmt.Println("\ninstalled.")
 		return cmdDaemon([]string{"start"})
@@ -428,7 +450,7 @@ func printEntry(e evolve.Entry) {
 	}
 	fmt.Printf("%s  %s  %-11s %s%s  for %s  (by %s)\n", e.Time.Local().Format("01-02 15:04"), e.ID, e.Status, e.Proposal.Action.Kind, params, e.Proposal.Finding, e.Proposal.Source)
 	if e.BeforeMs > 0 {
-		fmt.Printf("      canary: %d ms before, %d ms after\n", e.BeforeMs, e.AfterMs)
+		fmt.Printf("      canary: %d ms before, %d ms after (p=%.3f)\n", e.BeforeMs, e.AfterMs, e.P)
 	}
 	if e.Proposal.Reason != "" {
 		fmt.Printf("      why: %s\n", e.Proposal.Reason)
@@ -495,7 +517,7 @@ func cmdEvolve(args []string) error {
 		}
 		fs := flag.NewFlagSet("evolve canary", flag.ContinueOnError)
 		dir := fs.String("dir", "", "folder to run it in (default: here)")
-		runs := fs.Int("runs", 3, "runs per measurement; the median counts")
+		runs := fs.Int("runs", 5, "runs per measurement (5..12): fewer cannot tell a real speed-up from chance")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}

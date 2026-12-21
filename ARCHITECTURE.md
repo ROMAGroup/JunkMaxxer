@@ -32,7 +32,7 @@ OpenFang is treated as an example integration host, like any other MCP-capable h
 ## Components
 
 ```
-cmd/jm/                 CLI (on, off, agent, daemon, evolve, check, directive, env, exec, tune, bench, probe, hwtest, cache, version, context, policy, status, size, prepare, grade, verify, plan, run, clean, work, queue, msg, mcp)
+cmd/jm/                 CLI (setup, report, judge, box, lab, on, off, agent, daemon, evolve, check, directive, env, exec, tune, bench, probe, hwtest, cache, version, context, policy, status, size, prepare, grade, verify, plan, run, clean, work, queue, msg, mcp)
 internal/directive/     the directive and its rules; SHA-256 lock + doc-quote + no-dependency tests
 internal/govern/        job/thread-pool caps for build/test tools, derived from the policy RAM budget
 internal/meter/         run one command: log to file (capped), keep tail in memory, wall/CPU time, diagnosis
@@ -63,6 +63,11 @@ internal/watch/         detection: a timed micro-sample plus JunkMaxxer's own re
 internal/evolve/        correction: closed action list, bounds, canary keep/rollback, signed journal
 internal/agent/         one-question model client: subscription CLI or Messages API; no tools; daily call limit
 internal/autostart/     per-user sign-in launchers as data (Windows Startup, systemd user, launchd agent)
+internal/report/        jm report: one snapshot of JM_HOME rendered as an ASCII dashboard, a self-contained HTML page, JSON, or a columnar delta format for models
+internal/sandbox/       where judged commands run: directly, or each in a container that never sees JM_HOME
+internal/judge/         file spool between agents and the judge; lab and gate runs routed through the sandbox
+internal/stats/         how timings are compared everywhere: robust statistic, permutation test, sequential plan, equivalence, power estimate
+internal/lab/           jm lab: targets, profile -> inefficiencies, sequential A/B experiments, queue planning, signed history
 internal/gate/          jm check: seal, scans, proof audit, vectors, parallel runs, signed receipt
 proofs/                 Lean 4 project: Budget, Ledger, Switch, Evolve, Lease; Vectors (generator); Audit
 tools/gzipchunk/        example chunk command (gzip every file in {in} into {out})
@@ -96,6 +101,9 @@ daemon/throttle.json        a temporary job cap set by the service; expires by i
 daemon/service.log          service log (rotated at 1 MB)
 evolve/journal.jsonl        every proposal and outcome, hash-chained and signed
 agent/calls.jsonl           model calls, for the daily limit
+sandbox.json                where judged code runs (mode, engine, image, limits) and the spool path
+report/                     report.html, and cursors for the agent format's deltas
+lab/<target>/               target.json, profile.json, baseline.json (reusable timings), experiments.jsonl (signed)
 gate/<repo>/seal.json       signed manifest of a repository's tests, proofs and CI
 gate/<repo>/receipt-*.json  signed jm check verdicts
 service/jm-service          the service's own copy of the binary
@@ -339,6 +347,31 @@ Operator guide: `SERVICE.md`. The design in brief:
 - **The throttle reaches real work through `govern`.** `control.ActiveThrottle` is read by `jm env`/`exec`/`bench`; `govern.Build` scales policy- and profile-derived job counts with `rules.Throttle` and says so in the plan's notes. An explicit `-jobs` is not scaled.
 
 Limits: the probe cannot tell heat from contention; a throttle is not canary-tested (it expires instead); with no canary configured, no setting that affects running work is ever changed automatically.
+
+## Comparing timings (`internal/stats`)
+
+One package decides what "faster" means, and the lab, `jm bench show` and the service's canary all use it. Design, with the measurements behind it in the package comment:
+
+- Noise on a real machine is one-sided and has no fixed shape (often two humps: fast and slow cores). So the slow tail is ignored (fastest run when the pooled timings have a slow tail, mean of the faster half otherwise; chosen label-blind), and significance comes from a permutation test, which is exact for any noise shape.
+- Looking at data as it arrives inflates false positives unless paid for. A `Plan` fixes the looks (5, 7, 10, 14, 20 ... a side) and splits alpha between them, so the overall false-positive rate holds. A test replays 400 no-change experiments on recorded noise and requires at most 5% to be called.
+- "Same" is a tested claim (two one-sided tests against a margin). When neither a difference nor equivalence can be shown the verdict is undecided, with an interval.
+- Deterministic: shuffles come from a fixed-seed generator.
+
+Where it is applied: `lab.Try` (sequential plan); `bench.Summarize` (each label against the baseline label, one look); `evolve.Apply` (a canary-class change is kept only if `rules.Keep` holds on the medians, which is the property proved in Lean, **and** the test calls it faster); `watch` (a slowdown must be below every earlier reading, not just below 70% of the median); `probe.CPUScale` (best of three bursts); the hardware test's oversubscription phase (a gap under 15% between two single runs is reported as no measurable difference).
+
+Limits: the interval is a bootstrap, approximate at 5 to 10 runs. Five runs a side is the floor for any verdict. The permutation test assumes runs are interchangeable under no change.
+
+## The lab (`jm lab`)
+
+Operator and agent guide: `LAB.md`. `internal/lab` has three parts. `ProfileTarget` runs a workload about six times and `Diagnose` (pure, table-tested) turns the numbers into inefficiencies. `Try` judges a variant: correctness first, then timed runs interleaved with the baseline until the target's `stats.Plan` reaches a verdict or runs out. `Plan` puts hypotheses on the coordination board; other agents claim them and return modified copies through the MCP tool `jm_lab_try`. Agents coordinate through the queue rather than by conversation because a queue costs nothing while nobody is working.
+
+The diagnosis withholds findings that rest on small time differences when timings are noisy; that rule came from the first real profile, which read a deterministic program's 30% run-to-run swing as a cold start.
+
+## Reports and isolation
+
+`REPORT.md` and `JUDGE.md` are the guides. In brief: `internal/report` collects one snapshot and renders it four ways; the agent rendering is columnar with the legend kept in the MCP tool description and a cursor so repeat calls return only changed sections (measured on a fixture: 3.2 KB against 15.3 KB of indented JSON, and 9 bytes when nothing changed). `internal/sandbox` wraps a judged command either as itself or as an engine `run` with the network off, a memory cap from the policy and only the needed folder mounted; it refuses any mount that overlaps JM_HOME and never falls back to running directly when a container was asked for. `internal/judge` is a request/result spool outside JM_HOME, so an agent in a container (`jm box`) or under another OS user can be judged without being able to read the key.
+
+Known gaps, stated in `JUDGE.md`: container mode has run only in CI, never on the development machine; anyone who can run the container engine can mount JM_HOME; `jm check` verifies the seal and then runs tests from the live folder with no snapshot, so a writer racing the check is not excluded; `jm grade`, `exec`, `bench`, `tune` and the canary are not sandboxed.
 
 ## The check gate (`jm check`)
 
