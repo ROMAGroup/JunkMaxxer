@@ -1,0 +1,50 @@
+name: platforms
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: test on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-22.04
+          - ubuntu-24.04
+          - windows-2022
+          - windows-2025
+          - macos-13
+          - macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go run ./cmd/jm directive
+      - run: go run ./cmd/jm env
+      - run: go run ./cmd/jm exec -tail 5 -- go version
+      # The hardware test at smoke scale: seconds, a few MB, no memory pressure. It proves the test
+      # itself works on this OS; it is not a measurement of the runner.
+      - run: go build -o jm-ci${{ runner.os == 'Windows' && '.exe' || '' }} ./cmd/jm
+      - run: ./jm-ci policy init -ram-mb 1024 -scratch-gb 1
+        env:
+          JM_HOME: ${{ runner.temp }}/jm-home
+      - run: ./jm-ci hwtest -scale smoke -dir "${{ runner.temp }}" -run
+        env:
+          JM_HOME: ${{ runner.temp }}/jm-home
+
+  cross-compile:
+    name: cross-compile every Go target
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - run: go run ./tools/dist

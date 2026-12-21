@@ -1,2 +1,97 @@
 # JunkMaxxer
-Trash Hardware -> Optimal Agentic Use
+
+**Trash Hardware -> Optimal Agentic Use.**
+
+> **Directive (set in stone):** JunkMaxxer exists to eke out maximum workstation performance for AI agents to run, build, and test on low-spec ("crappy") hardware.
+>
+> See [`DIRECTIVE.md`](DIRECTIVE.md) for the rules and how the directive is locked in code and CI. Run `jm directive` to print it.
+
+JunkMaxxer is a playbook for turning low-spec/"crappy" hardware into a reliable workstation for AI agents to **run, build, and test** on. The focus is practical, measured, reversible performance tuning.
+
+## What's in this repo
+
+- [`DIRECTIVE.md`](DIRECTIVE.md) — the directive, its rules, and how it is locked (tests + CI).
+- [`AGENTS.md`](AGENTS.md) — source of truth for agent behavior and performance workflow.
+- [`CLAUDE.md`](CLAUDE.md) — Claude-specific entry point (defers to `AGENTS.md`).
+- [`GEMINI.md`](GEMINI.md) — Gemini-specific entry point (defers to `AGENTS.md`).
+- [`WORKSTATION_PLAYBOOK.md`](WORKSTATION_PLAYBOOK.md) — triage steps, quick wins, OS/toolchain tuning, and measurement commands.
+- [`BASELINE.md`](BASELINE.md) — template for recording machine specs and before/after benchmarks.
+- [`NOTES.md`](NOTES.md) — short practical notes and rules of thumb.
+- [`HARDWARE_TEST.md`](HARDWARE_TEST.md) — runbook for the full hardware test (`jm hwtest`): the next step.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — the `jm` toolkit: stack choice, components, exam format, grading pipeline, anti-cheat layers and their limits.
+
+## Toolkit (`jm`)
+
+One portable Go binary: no third-party dependencies, no OS-specific code, no daemon. Machine budgets are declared in `JM_HOME/policy.json` and then checked against measurements; nothing is guessed.
+
+```
+go test ./...
+go build -o bin/jm ./cmd/jm
+```
+
+**Set up (once per machine)**
+```
+bin/jm directive                                   # the directive (set in stone) and its rules
+bin/jm policy init -ram-mb 4096 -scratch-gb 50     # declare budgets; start low
+bin/jm probe                                       # quick measured numbers: CPU, memory latency, disk
+bin/jm hwtest                                      # the full hardware test: prints its plan; add -run to run it
+```
+
+**Every day: run builds and tests through it**
+```
+bin/jm exec -- go test ./...                       # capped jobs, full log to a file, tail + diagnosis
+bin/jm tune -name tests -per-job-mb 300 -- go test ./...   # measure the job count this workload wants
+bin/jm exec -profile tests -- go test ./...        # use it
+bin/jm exec -lean -- ./gradlew test                # one-shot run that leaves no build daemon holding RAM
+bin/jm env -shell sh                               # the same caps, for your own shell
+```
+
+**Prove a change helped**
+```
+bin/jm bench -name t -label before -- go test ./...
+bin/jm bench -name t -label after  -- go test ./...
+bin/jm bench show t                                # median per label, % vs baseline, noise warning
+```
+
+**The rest**
+```
+bin/jm context                     # everything an agent needs: directive, policy, device, how to work here
+bin/jm cache                       # caches taking up RAM: leave the OS cache, budget or evict resident daemons
+bin/jm status                      # policy budgets + safe parallel job count
+bin/jm plan task.json              # feasibility check (refuses unsafe/impossible tasks) + data-movement notes
+bin/jm run task.json               # run chunked task with resume/budget checks
+bin/jm clean                       # dry-run cleanup plan; requires -confirm TOKEN to apply
+bin/jm size -max-mb 500 .          # size budgets for a directory
+bin/jm prepare <exam> <ws>         # start a graded run
+bin/jm grade <run-id>              # anti-cheat checks + hidden tests, signed receipt
+bin/jm verify <run-id>             # check receipt signature and workspace integrity
+bin/jm mcp -role agent             # the same context and read-only tools over MCP
+```
+
+Safety defaults: work areas are protected by default, only JunkMaxxer-owned disposable areas can be deleted, protected paths are never removed, and anything that deletes or stops something is a dry run until confirmed with its token.
+
+## Status
+
+Built and passing its tests. **Not yet run at full size on real low-spec hardware**: that is the next step, and [`HARDWARE_TEST.md`](HARDWARE_TEST.md) is the runbook for it. One thing already measured on a development machine: capping jobs on a workload that fits in RAM makes it slower (3.2x in one case), so size `-per-job-mb` to the workload or use `jm tune`.
+
+## The idea
+
+On weak machines the real enemy is usually **data movement / waiting on bytes**: cache misses, RAM exhaustion -> swap/pagefile thrash, slow disk seeks/I-O waits, and network latency. CPU can be fast while the system is stalled moving data.
+
+JunkMaxxer prioritizes:
+
+1. **Measure first** (don't guess).
+2. **Understand root cause, then hit it** — don't patch surface symptoms; identify *why* the hardware is slow (compute, memory latency, RAM pressure, disk, network, thermals) and fix that mechanism.
+3. **Cap parallelism / bound working sets** to avoid OOM/thrash.
+4. **Reduce data movement** (less, closer, fewer times): stream, reuse, avoid extra copies, prefer local fast storage.
+5. **Keep changes reversible** and document the impact.
+
+## Quick start
+
+1. Build `jm`, declare a policy, and run the hardware test ([`HARDWARE_TEST.md`](HARDWARE_TEST.md)). Record the result in [`BASELINE.md`](BASELINE.md).
+2. Follow the triage + quick wins in [`WORKSTATION_PLAYBOOK.md`](WORKSTATION_PLAYBOOK.md).
+3. Apply one change at a time, measure before/after with `jm bench`, and keep what actually helps.
+
+## License
+
+MIT — see [`LICENSE`](LICENSE).
