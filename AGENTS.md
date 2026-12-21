@@ -12,7 +12,7 @@ JunkMaxxer is a ROMA Group repo.
 - Org context: read https://github.com/ROMAGroup/About/blob/main/AGENTS.md first.
 - How to work: follow https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/AGENTS.md in this repo. The rules below add to it.
 - Cross-repo rules: https://github.com/ROMAGroup/About/blob/main/working-across-repos.md
-- Merging: squash only, once CI and `review-gate` are green, as the handbook says.
+- Every PR: run Rivet's change passport first ([rivet.md](https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/standards/rivet.md)); it lists changed Go files but not yet what depends on them. Then review it with a fresh subagent, record the verdict and merge with the handbook's `tools/merge_pr.py` ([review-before-merge.md](https://github.com/ROMAGroup/DevelopmentHandbook/blob/main/standards/review-before-merge.md)).
 - Language: Go, standard library only, because rule 6 asks for one dependency-free binary.
 
 ## Build and test
