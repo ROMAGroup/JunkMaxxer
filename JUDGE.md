@@ -120,13 +120,13 @@ What that enforces, each line of it proved by a test:
   the container's own throwaway layer. Nothing a judged test writes can survive into a later
   check (a shared writable cache would let one run plant results for the next). The price:
   whatever the image has not already built is compiled again on every check, the standard
-  library included. To make checks fast, bake a warm cache into the image; the container reads
-  it and cannot change it:
+  library included. `jm judge warm -apply` fixes that: it builds an image from yours with the
+  standard library and vet's facts already compiled, and switches to it. The cache sits in a
+  read-only image layer, so judged code can read it and cannot change it.
 
-  ```
-  FROM golang:1.24
-  RUN go build std            # and, if you like: COPY your module, RUN go test -run xxx ./...
-  ```
+  Measured on a real engine (Linux CI runner, a one-test module): `jm check` took 1.2 s directly,
+  12 s in a plain `golang` image, and 1.3 to 3.1 s after `jm judge warm` (which took 136 s, once).
+  Add project-specific steps with `-run "go mod download"` and the like.
 
 - **Modules.** There is no network, and the tree is read-only, so `go.mod`/`go.sum` must be
   complete and every dependency must be vendored or already in the image's module cache.
@@ -144,125 +144,21 @@ Not supported in container mode: writing to the repository from a check; fetchin
 Lean toolchain during a check (unless you set `-network`, which gives judged code the network);
 `jm check vectors` (an operator command, it always runs directly).
 
-**What `jm lab` does differently.** `jm judge` answers `lab-try` requests through the sandbox:
-each build, check and timed run is one container that sees one folder, the baseline's or the
-variant's, read-write (build commands write there). `jm lab try` typed directly still runs
-directly, until it is wired to the same runner (`judge.LabRunner`, one line).
+**What `jm lab` does differently.** In container mode every way of running an experiment goes
+through the sandbox: `jm lab try` and `jm lab profile` typed directly, the MCP tools, and
+`lab-try` requests answered by `jm judge`. Each folder (the baseline's, the variant's) gets one
+container that sees only that folder, read-write because build commands write there. A baseline
+timed directly is never reused for an experiment run in containers, or the reverse.
 
-- **Timing includes a container start, every run, on both sides.** The comparison stays fair,
-  because baseline and variant pay the same fixed cost. But the cost is real: it adds to every
-  one of the ten or more commands an experiment runs, it shrinks relative differences (a 1.0 s
-  workload made twice as fast, with a 0.5 s start, reads as 1.5 s against 1.0 s: 33% faster, not
-  50%), and a difference smaller than the start's own run-to-run variation cannot be seen at
-  all. Expect that to hide anything under about 100 ms. Use workloads of several seconds. The
-  start time has not been measured on the development machine (it has no engine); the CI job
-  logs three of them, and this measures yours:
-
-  ```
-  jm bench -name container-start -n 5 -- docker run --rm --pull=never --network none IMAGE true
-  jm bench show container-start
-  ```
-
-- **No baseline reuse.** The lab's memory of recent baseline timings does not record where they
-  were made, so the judge clears it before and after a contained experiment. Every contained
-  experiment times its baseline afresh.
-- **`cpu_per_wall` is meaningless** for a contained run (it measures the engine's client
-  program, which only waits). Profile targets in mode `none`.
-- **Build outputs are the image's.** After a contained experiment, a binary built in the target
-  folder is a Linux binary, whatever its name. **A program built for Windows or macOS does not
-  run in a Linux container**: the target needs a `-build` command, and it must work in the
-  image.
-
-### 2b. The agent in a box
-
-```
-jm box -dir ./work -net -env ANTHROPIC_API_KEY=$ANTHROPIC_API_KEY -- claude
-jm box -dir ./work -print -- echo ok          # print the engine command, run nothing
-```
-
-The command runs in the configured image with:
-
-- `./work` mounted read-write at `/jm/m0`, as its working folder. It is the only folder of the
-  host the boxed command can read or change.
-- the spool: `requests/` read-write, `results/` **read-only**, at `/jm/spool`, with
-  `JM_SPOOL=/jm/spool`. The boxed command can ask and can read answers; it cannot change,
-  remove or add an answer.
-- `JM_PATH_MAP`, which says which host folder `/jm/m0` is, so a request can name host paths.
-- no `JM_HOME`, none of your environment (only what `-env` names), and no network unless `-net`.
-- the same RAM and CPU caps as judged commands.
-
-Without an engine or an image, `jm box` refuses. It never runs the command unboxed.
-
-Inside the box the agent asks to be judged through the spool, its only channel to the judge:
-
-```
-jm judge submit check -dir /jm/m0/repo
-jm judge submit lab-try -name wordcount -label fix-map -dir /jm/m0/copy
-```
-
-That needs a `jm` built for the image in the work folder or in the image
-(`CGO_ENABLED=0 GOOS=linux go build -o work/jm ./cmd/jm`). Or the agent writes the request file
-itself; the format is small:
-
-```
-/jm/spool/requests/<id>.json      write to a temp name in that folder, then rename
-{"id":"<id>","kind":"check","dir":"<host path of the repository>"}
-{"id":"<id>","kind":"lab-try","target":"<name>","label":"<label>","dir":"<host path>","env":["K=V"]}
-```
-
-`id` is letters, digits, `_` and `-` (at most 64) and must equal the file name. Paths are
-**host** paths (`JM_PATH_MAP` gives the prefix to use). The answer appears at
-`/jm/spool/results/<id>.json`.
-
-- **Protects against:** the agent's process reading `JM_HOME`, the key, the seal, hidden tests,
-  or anything else on the host outside its work folder; forging a result (it has no key);
-  altering a result (read-only).
-- **Does not protect against, on its own:** the agent's *code* being run on the host when the
-  judge judges it. With mode `none`, a test the agent wrote executes as you, outside the box,
-  and can copy the key into the work folder. `jm box` prints a warning when the mode is `none`.
-  **Set container mode as well.**
-
-Check that it is working:
-
-```
-jm box -dir ./work -- sh -c 'echo "$JM_SPOOL"; ls /jm; env | grep -c ^JM_'
-```
-
-### Level 2, limits
-
-- **A user who can run the engine can read any folder.** `docker run -v <JM_HOME>:/x` works for
-  anyone allowed to talk to the engine. Containers keep *contained* code out of `JM_HOME`. They
-  do nothing about an agent running on the host, as you, with `docker` on its `PATH`. That is why
-  the agent goes in the box.
-- **A container is not a virtual machine.** One kernel, the engine's default capabilities, the
-  image's default user. An escape through a kernel or engine bug is out of scope.
-- **The engine costs RAM on Windows and macOS.** There it is a virtual machine that holds its
-  memory whether or not anything runs, and the host cannot reclaim the guest's file cache (see
-  `jm cache`). Count it in `cache_reserve_mb`. On a machine with 4 to 8 GB that may be more than
-  the isolation is worth; level 3 needs no engine.
-- **Files written by a container.** On Linux with a root-run engine, files a container writes
-  into a writable mount (the box's work folder, a lab target's build outputs) belong to root.
-  `jm judge set -user "$(id -u):$(id -g)"` runs containers as you; the image must then work for
-  that user (a writable `HOME`). With rootless engines and with Docker Desktop, leave it unset.
-- **SELinux hosts** need mount labels the sandbox does not add; expect "permission denied" in
-  the container there.
-- **Engine messages become output.** Anything the engine prints on stderr is part of the judged
-  command's output. A warning would make an exact-output comparison fail (the vectors check, a
-  lab target's `-same-output`), never pass.
-- **Swapped folders.** The judge resolves a requested folder once and checks it against
-  `JM_HOME`. Someone able to replace that folder with a link afterwards can redirect the mount.
-  A boxed agent can do that only inside its own work folder, where a link to `JM_HOME` is
-  refused when it is requested; the remaining window is between that check and the engine's
-  mount.
-- **The check still reads a live folder.** `jm check` compares the tests with the seal and then
-  runs them from the same folder, without taking a snapshot (unlike `jm grade`). An agent that
-  keeps writing while it is being judged can change a test in between. The box makes concurrent
-  writing the normal case, so: have the agent submit and wait.
-- **Any folder can be requested.** A request may name any host folder outside `JM_HOME` and the
-  policy's protected paths. The judge will run that folder's tests, or the lab target's commands
-  in it. The agent cannot put code there, but it can make what is there run. List folders that
-  must be left alone under `protect` in `policy.json`.
-- **Shared spool.** Clients of one spool can remove each other's requests.
+- **Timing.** A lab experiment keeps one container per folder for its whole length and runs
+  each command in it with `exec`. What an `exec` of nothing costs is measured when the container
+  starts (fastest of five) and subtracted from every timing. Both were added after measuring the
+  first version, which started a container per run: on a real engine that cost 0.18 s a run and
+  made a program that was 49.9% faster read as 41.7% faster, because a fixed cost on both sides
+  shrinks the ratio. With sessions and the subtraction the same experiment reads 49.9% in a
+  container, and a command that does nothing times at 0.001 s. With a warmed image the whole
+  experiment (14 commands, two builds) took 8.4 s against 7.0 s directly. `cpu_per_wall` is
+  still the engine client's, so a profile's "waiting" finding means nothing in container mode.
 - **Settings on the command line.** What `-env` passes into a box or a variant appears on the
   engine's command line, which other users of the machine can read in the process list.
 - **Not run on the development machine.** Container mode was written on a machine with no
@@ -272,8 +168,9 @@ jm box -dir ./work -- sh -c 'echo "$JM_SPOOL"; ls /jm; env | grep -c ^JM_'
   (`.github/workflows/platforms.yml`, job `container`: Linux, docker), which proves the mounts,
   read-only, no network, no home, and the Go checks through the spool. Not run anywhere: podman,
   Docker Desktop on Windows or macOS, the Lean checks inside a real container (they were run
-  once by hand through the stand-in engine, which executes on the host), a whole lab experiment
-  in real containers (CI times single runs), and `-user`.
+  once by hand through the stand-in engine, which executes on the host), and `-user`. CI does
+  run a whole lab experiment and `jm judge warm` in real containers, and fails if a `jm-`
+  container is left running afterwards.
 
 ## Level 3: a separate OS user, no container
 
