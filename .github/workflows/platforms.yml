@@ -2,6 +2,7 @@ name: platforms
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
@@ -17,7 +18,7 @@ jobs:
           - ubuntu-24.04
           - windows-2022
           - windows-2025
-          - macos-13
+          - macos-15-intel
           - macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -35,7 +36,9 @@ jobs:
       - run: ./jm-ci policy init -ram-mb 1024 -scratch-gb 1
         env:
           JM_HOME: ${{ runner.temp }}/jm-home
-      - run: ./jm-ci hwtest -scale smoke -dir "${{ runner.temp }}" -run
+      # The work folder must not contain JM_HOME: jm refuses a folder that overlaps its own home.
+      - run: mkdir "${{ runner.temp }}/jm-work"
+      - run: ./jm-ci hwtest -scale smoke -dir "${{ runner.temp }}/jm-work" -run
         env:
           JM_HOME: ${{ runner.temp }}/jm-home
 
