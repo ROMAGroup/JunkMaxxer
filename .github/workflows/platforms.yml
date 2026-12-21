@@ -6,6 +6,13 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     name: test on ${{ matrix.os }}
@@ -18,13 +25,20 @@ jobs:
           - ubuntu-24.04
           - windows-2022
           - windows-2025
-          - macos-15-intel
-          - macos-latest
+          # macOS is paused (studio lead, 2026-12-18) until a Mac tester is hooked up.
+          # To turn it back on, uncomment these two lines:
+          # - macos-15-intel
+          # - macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
+      - name: gofmt
+        if: runner.os == 'Linux'
+        run: |
+          unformatted="$(gofmt -l .)"
+          test -z "$unformatted" || { echo "run gofmt -w on:"; echo "$unformatted"; exit 1; }
       - run: go vet ./...
       - run: go test ./...
       - run: go run ./cmd/jm directive
@@ -48,8 +62,8 @@ jobs:
     name: jm check with Lean
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
       - name: Install elan (the toolchain in proofs/lean-toolchain is fetched on first use)
@@ -63,14 +77,24 @@ jobs:
       - run: JM_HOME="$RUNNER_TEMP/jm-home" "$RUNNER_TEMP/jm-ci" check -strict
 
   cross-compile:
-    name: cross-compile every Go target
+    name: cross-compile every Go target (${{ matrix.part }} of 3)
     runs-on: ubuntu-latest
+    # Every target rebuilds the standard library, so one job took over 8 minutes. Three parts
+    # keep each job inside the 5-minute budget; together they still cover every target.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
-      - run: go run ./tools/dist
+      - name: build this part's targets
+        run: |
+          targets="$(go tool dist list | awk -v part=${{ matrix.part }} 'NR % 3 == part - 1' | paste -sd, -)"
+          test -n "$targets"
+          go run ./tools/dist -targets "$targets"
 
   # Isolation between the judged and the judge, against a real container engine. This job is the
   # only place container mode runs: it was written on a machine with no engine. See JUDGE.md.
@@ -83,8 +107,8 @@ jobs:
       JM_TEST_CONTAINER_IMAGE: alpine:3.20
       JM_TEST_CONTAINER_GO_IMAGE: golang:1.24-alpine
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
         with:
           go-version: stable
       # The sandbox never pulls an image (--pull=never), so the job does.
@@ -172,3 +196,11 @@ jobs:
           "$jm" lab try app -label contained-warm -dir "$work/app-fast" || true
           test -z "$(docker ps -q --filter name=jm-)" || { echo "a jm container was left running"; docker ps; exit 1; }
 
+  # Fails the run when a job is too slow or a job it needs failed.
+  budget:
+    needs: [test, proofs, cross-compile, container]
+    if: ${{ !cancelled() }}
+    permissions:
+      actions: read
+      contents: read
+    uses: ROMAGroup/DevelopmentHandbook/.github/workflows/ci-budget.yml@main
