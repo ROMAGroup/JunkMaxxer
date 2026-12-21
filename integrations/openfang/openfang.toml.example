@@ -1,0 +1,36 @@
+# OpenFang: register JunkMaxxer as MCP tools.
+# Copy into OpenFang's config.toml. Replace the command path with the absolute path to jm.
+
+# Agent entry. Safe for agents: context, status, size, planning, queue, messages and their own work areas.
+[[mcp_servers]]
+name = "junkmaxxer"
+timeout_secs = 60
+# OpenFang passes only these variables to the process (plus PATH).
+# JM_HOME must contain policy.json (budgets/protected paths). JM_WORK must be outside JM_HOME.
+env = [
+  "JM_HOME",
+  "JM_WORK",
+  "LOCALAPPDATA",
+  "APPDATA",
+  "SYSTEMROOT",
+  "USERPROFILE",
+  "HOME",
+  "XDG_DATA_HOME",
+  "TEMP",
+  "TMP",
+]
+
+[mcp_servers.transport]
+type = "stdio"
+command = "C:/path/to/JunkMaxxer/bin/jm.exe"
+args = ["mcp", "-role", "agent"]
+
+# Operator entry. Harness only. Never add this to an agent's config.
+# [[mcp_servers]]
+# name = "junkmaxxer-operator"
+# timeout_secs = 600
+# env = ["JM_HOME", "JM_WORK", "LOCALAPPDATA", "APPDATA", "SYSTEMROOT", "USERPROFILE", "HOME", "XDG_DATA_HOME", "TEMP", "TMP", "PATH"]
+# [mcp_servers.transport]
+# type = "stdio"
+# command = "C:/path/to/JunkMaxxer/bin/jm.exe"
+# args = ["mcp", "-role", "operator"]

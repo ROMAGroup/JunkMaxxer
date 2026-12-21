@@ -1,0 +1,47 @@
+# The JunkMaxxer Directive
+
+> **JunkMaxxer exists to eke out maximum workstation performance for AI agents to run, build, and test on low-spec ("crappy") hardware.**
+
+This is the one reason the project exists. Every feature, doc, and agent action in this repo must serve it, and none may work against it.
+
+## Rules
+
+These are the non-negotiable ways the directive is pursued. A "speedup" that breaks one of them is not a speedup.
+
+1. Measure before and after. No performance claim without a recorded measurement of the same workload.
+2. Find the root-cause mechanism (compute, memory latency/cache misses, RAM pressure -> swap thrash, disk I/O wait, network latency/bandwidth, thermal throttling) and fix that, not the symptom.
+3. Minimize data movement: move less data, over a shorter distance, fewer times.
+4. Never trade the user's work or the machine's safety for speed: no silent deletion, no killing unknown processes, no disabling security features without warning and consent.
+5. Every change is reversible and documented with its rollback.
+6. JunkMaxxer itself must stay lightweight: one dependency-free binary, no daemons, no background services, nothing that runs when it is not called.
+
+## Set in stone
+
+The directive is enforced in code, not just written down:
+
+| Lock | Where | What breaks if you drift |
+|---|---|---|
+| Exact text + rules, SHA-256 pinned | `internal/directive/directive.go`, `directive_test.go` | `go test ./...` and CI fail on any wording change |
+| Every entry doc quotes it verbatim | `DIRECTIVE.md`, `README.md`, `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` | `TestEntryDocsQuoteDirective` fails |
+| This file lists every rule verbatim | `DIRECTIVE.md` | `TestDirectiveDocListsRules` fails |
+| Rule 6: no third-party dependencies | `go.mod` | `TestNoThirdPartyDependencies` fails on any `require` |
+| Agents see it first | `jm directive`, first section of `jm context`, MCP `initialize` instructions, first MCP tool `jm_directive` | MCP tests fail |
+
+The current lock is `sha256 af5577b3ca4be179136a8f164be21151af6d299fb82a28da63a672596b1a0a26`. `jm directive` prints the hash a binary was built with, and every `jm bench` record stores it, so a measurement always shows which directive it was taken under.
+
+**Changing the directive** is the project owner's call alone. It takes one deliberate, reviewed commit that changes `directive.go`, the locked hash in `directive_test.go`, and this file together. Never update the hash just to make a test pass.
+
+## How the toolkit serves it
+
+| Directive need | `jm` feature |
+|---|---|
+| Agents **build and test** without thrashing a low-RAM box | `jm exec -- <cmd>`: job counts and thread pools capped to the declared RAM budget (`jm env` shows them) |
+| Agent context and slow disks aren't flooded by output | `jm exec` streams full output to a log file and prints only the tail |
+| Know *why* it's slow (rule 2) | `jm exec` diagnosis: CPU-busy vs. waiting-on-data, with the measurement's limits stated |
+| Caches hogging RAM without breaking rule 3 | `jm cache`: leave the reclaimable OS cache alone; budget kept daemons (`cache_reserve_mb`); `-lean` runs; evict idle daemons only via their own stop command |
+| Know the hardware instead of guessing it (rule 1) | `jm probe`, and `jm hwtest`: CPU scaling, throttling, memory latency, disk, and the RAM budget where swapping really begins |
+| The right job count for a real workload (rule 1) | `jm tune`: a rising sweep that stops once more jobs stop helping; `-profile` uses the result |
+| Prove it's faster (rule 1) | `jm bench` before/after ledger: medians, spread, noise warnings, failed runs never timed |
+| Big jobs that don't fit RAM/disk | `jm plan` / `jm run`: feasibility refusal, chunking, resume |
+| Protect user work (rule 4) | protected paths, dry-run + token cleanup, protected-by-default work areas |
+| Trustworthy agent results | `jm prepare` / `grade` / `verify`: anti-cheat grading with signed receipts |
