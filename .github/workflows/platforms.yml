@@ -157,9 +157,36 @@ jobs:
           grep -Eq 'PASS +go test' "$RUNNER_TEMP/once.txt"
           grep -q 'judged commands ran: container' "$RUNNER_TEMP/once.txt"
           "$jm" judge verify "$RUNNER_TEMP"/jm-spool/results/*.json
-      # Not a pass/fail step: it prints what running judged code in a container costs here, so
-      # the overhead is a measured number and regressions in it are visible in the log.
-      - name: measure what the container costs
+          test -z "$(docker ps -q --filter name=jm-)" || { echo "a jm container was left running"; docker ps; exit 1; }
+
+  # Not a pass/fail job: it prints what running judged code in a container costs here, so the
+  # overhead is a measured number and regressions in it are visible in the log. A job of its own
+  # because the measurement alone takes over half of the 5-minute budget.
+  container-cost:
+    name: what the container costs
+    runs-on: ubuntu-latest
+    env:
+      JM_TEST_CONTAINER_GO_IMAGE: golang:1.24-alpine
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+      - run: docker pull "$JM_TEST_CONTAINER_GO_IMAGE"
+      - name: build jm and a one-test fixture
+        shell: bash
+        run: |
+          set -eux
+          export JM_HOME="$RUNNER_TEMP/jm-home"
+          jm="$RUNNER_TEMP/jm-ci"
+          work="$RUNNER_TEMP/box-work"
+          mkdir -p "$work/repo"
+          printf 'module fixture\n\ngo 1.22\n' > "$work/repo/go.mod"
+          printf 'package fixture\n\nfunc Add(a, b int) int { return a + b }\n' > "$work/repo/add.go"
+          printf 'package fixture\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 2) != 4 {\n\t\tt.Fatal("wrong")\n\t}\n}\n' > "$work/repo/add_test.go"
+          go build -o "$jm" ./cmd/jm
+          "$jm" judge set -mode container -image "$JM_TEST_CONTAINER_GO_IMAGE" -spool "$RUNNER_TEMP/jm-spool"
+      - name: measure
         shell: bash
         run: |
           set -eu
@@ -198,7 +225,7 @@ jobs:
 
   # Fails the run when a job is too slow or a job it needs failed.
   budget:
-    needs: [test, proofs, cross-compile, container]
+    needs: [test, proofs, cross-compile, container, container-cost]
     if: ${{ !cancelled() }}
     permissions:
       actions: read
