@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -99,6 +100,21 @@ func TestSecondIdeaReusesTheBaseline(t *testing.T) {
 	r, _ = l.Try(tg, Variant{Label: "c", Env: []string{"THREADS=2"}})
 	if r.BaselineReuse != 0 {
 		t.Fatal("a changed baseline must be timed again")
+	}
+}
+
+func TestAReusedBaselineStillExpires(t *testing.T) {
+	f := &fakeRun{times: map[string]float64{"base|": 10, "variant|": 7}, jitter: 0.05}
+	l, tg, vdir := setup(t, f)
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	l.Now = func() time.Time { return now }
+	// Ideas ten minutes apart: the first two share a baseline, the third needs its own.
+	for i, want := range []int{0, 5, 0, 5} {
+		r, err := l.Try(tg, Variant{Label: fmt.Sprintf("idea-%d", i), Dir: vdir})
+		if err != nil || r.BaselineReuse != want {
+			t.Fatalf("idea %d: reused %d baseline runs, want %d (%v)", i, r.BaselineReuse, want, err)
+		}
+		now = now.Add(10 * time.Minute)
 	}
 }
 

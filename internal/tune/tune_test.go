@@ -36,6 +36,14 @@ func TestSweepStopsOncePastTheTurn(t *testing.T) {
 	}
 }
 
+func TestSweepGoesOnAfterACountAsFastAsTheBest(t *testing.T) {
+	// 2 and 8 are slower than 1, but not in a row: the sweep has to reach 16.
+	trials, _ := sweep(t, map[int]float64{1: 10, 2: 12, 4: 10.5, 8: 12, 16: 6}, 0)
+	if b, _ := Best(trials); len(trials) != 5 || b.Jobs != 16 {
+		t.Fatalf("best %+v of %v", b, trials)
+	}
+}
+
 func TestSweepStopsAtFailure(t *testing.T) {
 	trials, why := sweep(t, map[int]float64{1: 40, 2: 21, 4: 12, 8: 5}, 4)
 	if len(trials) != 3 || !trials[2].Failed || why == "" {
