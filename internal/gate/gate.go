@@ -61,6 +61,7 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
+	"go/doc"
 	"go/parser"
 	"go/token"
 	"io"
@@ -97,7 +98,12 @@ var CheckAssets = []string{
 // goGlobs and proofGlobs are everything a receipt vouches for. The Go code is looked for in every
 // folder: `./...` stays out of .git and .lake, but a package there compiles when one imports it.
 var (
-	goGlobs    = []string{"**/*.go", "**/go.mod", "**/go.work"}
+	goGlobs = []string{
+		"**/*.go", "**/go.mod", "**/go.work",
+		// What else go compiles into a package, by its suffix (`go help packages`).
+		"**/*.c", "**/*.cc", "**/*.cpp", "**/*.cxx", "**/*.m", "**/*.h", "**/*.hh", "**/*.hpp", "**/*.hxx",
+		"**/*.f", "**/*.for", "**/*.f90", "**/*.s", "**/*.sx", "**/*.swig", "**/*.swigcxx", "**/*.syso",
+	}
 	proofGlobs = []string{"proofs/*.lean", "proofs/**/*.lean", "proofs/lakefile.toml", "proofs/lean-toolchain", "proofs/vectors.jsonl"}
 )
 
@@ -234,8 +240,9 @@ func Seal(home, root string, now time.Time) (int, error) {
 
 // manifest is seal.Build that also follows links. Go reads a linked file, and compiles a linked
 // folder when it is imported, so leaving links out would hide them. A linked file counts under its
-// own name with the content it leads to. A linked folder inside root is covered already where it
-// really is; one outside root is walked, and its files count under the link's name.
+// own name with the content it leads to, a linked folder as if its files were there. Something that
+// has a name the globs want but is no file or folder (a link to a device, a pipe) counts by its
+// name alone: Go only asks whether a go.mod is there.
 func manifest(root string, globs, ignore []string) (seal.Manifest, error) {
 	m, err := seal.Build(root, globs, ignore)
 	if err != nil {
@@ -246,7 +253,8 @@ func manifest(root string, globs, ignore []string) (seal.Manifest, error) {
 		return m, err
 	}
 	seen := map[string]bool{home: true}
-	// walk looks at dir, whose files are named under as. In root itself only links are left to add.
+	// walk looks at dir, whose files are named under as. In root itself only what is no plain
+	// file is left to add.
 	var walk func(dir, as string) error
 	walk = func(dir, as string) error {
 		return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
@@ -259,34 +267,38 @@ func manifest(root string, globs, ignore []string) (seal.Manifest, error) {
 				}
 				return nil
 			}
-			// A Windows junction is not a symlink to Go, only something irregular.
-			link := d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0
-			if !link && (as == "" || !d.Type().IsRegular()) {
-				return nil
+			if as == "" && d.Type().IsRegular() {
+				return nil // seal.Build has it
 			}
 			rel, err := filepath.Rel(dir, p)
 			if err != nil {
 				return err
 			}
 			rel = path.Join(as, filepath.ToSlash(rel))
+			wanted := seal.Matches(globs, rel)
 			to, err := filepath.EvalSymlinks(p)
 			if err != nil {
-				return nil // a link to nothing: Go cannot read it either
+				return nil // a link to nothing: to Go there is no file either
 			}
 			info, err := os.Stat(to)
 			switch {
 			case err != nil:
 				return err
-			case info.Mode().IsRegular() && seal.Matches(globs, rel):
+			case info.IsDir():
+				if seen[to] {
+					return nil
+				}
+				seen[to] = true
+				return walk(to, rel)
+			case wanted && !info.Mode().IsRegular():
+				m[rel] = "not a regular file"
+			case wanted:
 				b, err := os.ReadFile(to)
 				if err != nil {
 					return err
 				}
 				h := sha256.Sum256(b)
 				m[rel] = hex.EncodeToString(h[:])
-			case info.IsDir() && !seen[to] && !strings.HasPrefix(to, home+string(filepath.Separator)):
-				seen[to] = true
-				return walk(to, rel)
 			}
 			return nil
 		})
@@ -522,8 +534,8 @@ func goFlags(ctx context.Context, dir string) string {
 
 // harmlessGoFlag matches the settings that change how fast or where go works, not what it tests:
 // `jm exec` itself caps the job count with -p. Any other one could leave tests or subtests out
-// (-skip, -run, -short, -tags) or run something else in their place (-overlay, -exec, -modfile).
-var harmlessGoFlag = regexp.MustCompile(`^--?(p|parallel|mod|modcacherw|buildvcs|race|trimpath)(=[\w.]+)?$`)
+// (-skip, -run, -short; -tags and -race through build tags) or run something else in their place (-overlay, -exec, -modfile).
+var harmlessGoFlag = regexp.MustCompile(`^--?(p|parallel|mod|modcacherw|buildvcs|trimpath)(=[\w.]+)?$`)
 
 // safeGoFlags keeps the harmless settings. It is never empty: go would then read `go env -w`.
 func safeGoFlags(flags string) string {
@@ -667,10 +679,11 @@ func fromBox(root, dir string) string {
 	return dir
 }
 
-// testsIn names the tests and fuzz tests one file declares, by the rule `go test` itself uses.
-// TestMain is not a test, and a benchmark does not run unless asked for.
+// testsIn names the tests, fuzz tests and examples one file declares, by the rule `go test` itself
+// uses. TestMain is not a test, a benchmark does not run unless asked for, and an example runs only
+// when a comment says what it must print.
 func testsIn(file string) ([]string, error) {
-	f, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+	f, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
 		return nil, err
 	}
@@ -682,6 +695,11 @@ func testsIn(file string) ([]string, error) {
 		}
 		if isTest(fn, "Test", "T") || isTest(fn, "Fuzz", "F") {
 			out = append(out, fn.Name.Name)
+		}
+	}
+	for _, e := range doc.Examples(f) {
+		if e.Output != "" || e.EmptyOutput {
+			out = append(out, "Example"+e.Name)
 		}
 	}
 	return out, nil
