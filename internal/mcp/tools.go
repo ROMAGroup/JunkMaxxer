@@ -172,6 +172,19 @@ func scrub(s, home string) string {
 	return strings.ReplaceAll(s, home, "<JM_HOME>")
 }
 
+// withoutHome is scrub for the text of an error, which often names the file it is about, under
+// either spelling of the home: as configured, or with links resolved.
+func withoutHome(s string) string {
+	home, err := store.Home()
+	if err != nil {
+		return s
+	}
+	if r, err := store.Resolve(home); err == nil {
+		s = scrub(s, r)
+	}
+	return scrub(s, home)
+}
+
 func runEnv(args json.RawMessage) (any, error) {
 	var a struct {
 		Jobs     int   `json:"jobs"`
