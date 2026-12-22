@@ -1,0 +1,126 @@
+package work
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// A token is a yes to what was reviewed. Anything done in the area since makes it stale, also when
+// the area is as large as before.
+func TestTokenIsStaleOnceTheAreaChanged(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-48 * time.Hour)
+	for name, change := range map[string]func(data string){
+		"grew": func(data string) {
+			os.WriteFile(data, make([]byte, 200), 0o600)
+			os.Chtimes(data, old, old) // only the size tells
+		},
+		"same size, new content": func(data string) {
+			os.WriteFile(data, []byte("0123456789"), 0o600)
+			os.Chtimes(data, now, now)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			mkArea(t, root, "exp", old, 10, true)
+			o := Options{Root: root, Now: now}
+			p, err := Build(o)
+			if err != nil || len(p.Items) != 1 {
+				t.Fatalf("%+v, %v", p, err)
+			}
+			data := filepath.Join(root, "exp", "data.bin")
+			change(data)
+			if _, err := Apply(o, p.Token); err == nil {
+				t.Error("the token of the earlier review was accepted")
+			}
+			if !exists(data) {
+				t.Error("work done after the review was removed")
+			}
+		})
+	}
+}
+
+func TestTokenBelongsToOneFolder(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-48 * time.Hour)
+	reviewed, other := t.TempDir(), t.TempDir()
+	mkArea(t, reviewed, "exp", old, 10, true)
+	mkArea(t, other, "exp", old, 10, true)
+	p, err := Build(Options{Root: reviewed, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(Options{Root: other, Now: now}, p.Token); err == nil || !exists(filepath.Join(other, "exp")) {
+		t.Fatalf("a token for one folder removed the area of the same name in another: %v", err)
+	}
+	if _, err := Apply(Options{Root: reviewed, Now: now}, p.Token); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(Options{Root: reviewed, Now: now}, p.Token); err == nil {
+		t.Fatal("a used token must not be accepted again")
+	}
+}
+
+// A folder with another area's metadata (copied or renamed by hand) is not an area.
+func TestAFolderWithSomeoneElsesMetadataIsNotListed(t *testing.T) {
+	root := t.TempDir()
+	mkArea(t, root, "exp", time.Now().Add(-time.Hour), 10, true)
+	if err := os.Rename(filepath.Join(root, "exp"), filepath.Join(root, "kept-results")); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := Build(Options{Root: root, Now: time.Now()}); err != nil || len(p.Items) != 0 {
+		t.Fatalf("%+v, %v", p.Items, err)
+	}
+}
+
+func TestScratchCleaningKeepsProtectedAndLinkedFolders(t *testing.T) {
+	tasks, outside := t.TempDir(), t.TempDir()
+	keep := filepath.Join(tasks, "protected", "scratch")
+	if err := os.MkdirAll(keep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	precious := filepath.Join(outside, "precious.txt")
+	os.WriteFile(precious, []byte("x"), 0o600)
+	if err := os.MkdirAll(filepath.Join(tasks, "linked"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkErr := os.Symlink(outside, filepath.Join(tasks, "linked", "scratch"))
+	o := Options{Root: t.TempDir(), Tasks: tasks, Scratch: true, Now: time.Now(), Protect: []string{keep}}
+	p, err := Build(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Items) != 0 || len(p.Protected) != 1 {
+		t.Fatalf("items %+v, protected %v", p.Items, p.Protected)
+	}
+	if linkErr != nil {
+		t.Skip("symlinks not available here:", linkErr)
+	}
+	link := filepath.Join(tasks, "linked", "scratch")
+	if err := removeInside(tasks, link); err == nil || !exists(link) || !exists(precious) {
+		t.Fatalf("a link must never be removed as if it were the folder: %v", err)
+	}
+}
+
+func TestMarkOnlyReachesAreas(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "root")
+	mkArea(t, parent, "outside", time.Now(), 10, false)
+	if err := Mark(root, "../outside", true); err == nil {
+		t.Error("a name that climbs out of the root was accepted")
+	}
+	if m, err := readMeta(filepath.Join(parent, "outside")); err != nil || m.Disposable {
+		t.Fatalf("a folder outside the root was marked removable: %+v, %v", m, err)
+	}
+}
+
+func TestProtectedWorkRootIsRefused(t *testing.T) {
+	home, keep := t.TempDir(), t.TempDir()
+	for _, root := range []string{keep, filepath.Join(keep, "work"), filepath.Dir(keep)} {
+		if err := CheckRoot(home, root, []string{keep}); err == nil {
+			t.Errorf("areas may be created in %s, which overlaps a protected location", root)
+		}
+	}
+}
