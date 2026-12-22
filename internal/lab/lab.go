@@ -437,7 +437,6 @@ func (l Lab) Try(t Target, v Variant) (Result, error) {
 
 	// 3. Warm up the variant once (discarded), and the baseline too if it is being timed fresh.
 	if len(base) == 0 {
-		timedAt = l.Now().UTC()
 		if len(t.Build) > 0 { // a baseline timed fresh is built fresh, the same way a variant is
 			if s, err := run(t.Build, t.Dir, nil); err != nil {
 				return res, err
@@ -487,6 +486,9 @@ func (l Lab) Try(t Target, v Variant) (Result, error) {
 		res.Decision = decide(plan, base, vs)
 	}
 	res.BaseSec, res.VariantSec = base, vs
+	if res.BaselineReuse == 0 {
+		timedAt = l.Now().UTC()
+	}
 	l.saveBaseline(t.Name, baselineCache{Fingerprint: fp, Cmd: cmdKey, Where: l.Where, Time: timedAt, Sec: base, OutputSHA: baseOut})
 	return l.record(t, res, start)
 }

@@ -118,6 +118,25 @@ func TestAReusedBaselineStillExpires(t *testing.T) {
 	}
 }
 
+// Timing a slow program can itself take 20 minutes: its baseline is then as old as its last run.
+func TestASlowBaselineIsStillReused(t *testing.T) {
+	f := &fakeRun{times: map[string]float64{"base|": 120, "variant|": 84}, jitter: 0.05}
+	l, tg, vdir := setup(t, f)
+	now := time.Date(2026, 12, 21, 10, 0, 0, 0, time.UTC)
+	l.Now = func() time.Time { return now }
+	inner := l.Run
+	l.Run = func(a []string, d string, e []string, to time.Duration) (Sample, error) {
+		s, err := inner(a, d, e, to)
+		now = now.Add(time.Duration(s.WallSec * float64(time.Second)))
+		return s, err
+	}
+	for i, want := range []int{0, 5} {
+		if r, err := l.Try(tg, Variant{Label: "x", Dir: vdir}); err != nil || r.BaselineReuse != want {
+			t.Fatalf("idea %d: reused %d, want %d (%v)", i, r.BaselineReuse, want, err)
+		}
+	}
+}
+
 func TestBaselineIsNotReusedAcrossCommandsOrPlaces(t *testing.T) {
 	f := &fakeRun{times: map[string]float64{"base|": 10, "variant|": 7}, jitter: 0.05}
 	l, tg, vdir := setup(t, f)

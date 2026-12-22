@@ -119,10 +119,11 @@ func Run(argv []string, opt Options) (Result, error) {
 		runErr = cmd.Wait()
 	}
 	res.WallSec = time.Since(res.Start).Seconds()
+	timedOut := ctx.Err() == context.DeadlineExceeded // later, the command had already ended
 	select {
 	case <-copied:
 	case <-time.After(leftDelay):
-		res.LeftChildren = ctx.Err() == nil
+		res.LeftChildren = !timedOut
 	}
 	pr.Close()
 	<-copied
@@ -138,7 +139,7 @@ func Run(argv []string, opt Options) (Result, error) {
 	res.Tail = sink.tail.lines()
 	var exitErr *exec.ExitError
 	switch {
-	case ctx.Err() == context.DeadlineExceeded:
+	case timedOut:
 		res.TimedOut, res.ExitCode = true, -1
 	case errors.As(runErr, &exitErr):
 		// non-zero exit: reported in ExitCode

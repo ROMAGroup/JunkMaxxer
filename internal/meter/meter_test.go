@@ -102,6 +102,7 @@ func TestExitCodeReported(t *testing.T) {
 }
 
 func TestTimeout(t *testing.T) {
+	t.Parallel()
 	r := helper(t, Options{Timeout: 300 * time.Millisecond}, "JM_METER_HELPER=1", "JM_METER_SLEEP=1")
 	if !r.TimedOut || r.ExitCode != -1 {
 		t.Fatalf("timedout=%v exit=%d", r.TimedOut, r.ExitCode)
@@ -110,6 +111,7 @@ func TestTimeout(t *testing.T) {
 
 // A command that leaves a child behind is timed up to its own end.
 func TestAChildLeftBehindIsNotTimed(t *testing.T) {
+	t.Parallel()
 	for _, c := range []struct {
 		hold string
 		left bool
@@ -125,6 +127,19 @@ func TestAChildLeftBehindIsNotTimed(t *testing.T) {
 				t.Fatalf("tail %q", r.Tail)
 			}
 		})
+	}
+}
+
+func TestADeadlineAfterTheCommandEndedIsNoTimeout(t *testing.T) {
+	t.Parallel()
+	r := helper(t, Options{Timeout: 2 * time.Second}, "JM_METER_HELPER=1", "JM_METER_CHILD=3s")
+	if r.TimedOut || r.ExitCode != 0 {
+		t.Fatalf("wall=%.2f timedout=%v exit=%d", r.WallSec, r.TimedOut, r.ExitCode)
+	}
+	// One that really runs out of time is that, whatever it leaves behind.
+	r = helper(t, Options{Timeout: time.Second}, "JM_METER_HELPER=1", "JM_METER_CHILD=9s", "JM_METER_SLEEP=1")
+	if !r.TimedOut || r.LeftChildren || r.WallSec > 3 {
+		t.Fatalf("wall=%.2f timedout=%v left=%v", r.WallSec, r.TimedOut, r.LeftChildren)
 	}
 }
 
