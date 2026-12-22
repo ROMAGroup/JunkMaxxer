@@ -387,7 +387,7 @@ Known gaps, stated in `JUDGE.md`: container mode has run only in CI, never on th
 | A hidden `sorry`, or a theorem quietly deleted | kernel audit: every theorem in `gate.RequiredTheorems` must be reported, resting only on `propext`, `Classical.choice`, `Quot.sound` | needs Lean installed |
 | Weaken a theorem's statement, or change the audit list | both live in sealed files | a reviewer still has to read a re-seal |
 | Prove things about a function the code doesn't use | Lean regenerates the vectors; they must equal the committed file the Go tests run against | a finite grid of inputs |
-| Claim "it passed" | signed receipt bound to a hash of the tree; `jm check verify` | same-user limit, below |
+| Claim "it passed" | signed receipt bound to a hash of the tree; `jm check verify` names the repository it is for, and with `-dir D` refuses a receipt of any other | same-user limit, below |
 
 Verdicts: `PASS`, `FAIL`, or `INCOMPLETE` (nothing failed, but something could not be checked, for example Lean is not installed). `-strict` exits non-zero for anything but `PASS`.
 
