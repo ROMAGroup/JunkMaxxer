@@ -128,7 +128,8 @@ type Item struct {
 	Last  time.Time `json:"last_used"`
 }
 
-// Plan lists what would be removed. Token identifies this exact list; Apply requires it.
+// Plan lists what would be removed. Token identifies this exact list, with each item's size and
+// newest change, so work done in an area after the review makes it stale; Apply requires it.
 type Plan struct {
 	Items     []Item   `json:"items"`
 	Protected []string `json:"protected_skipped,omitempty"`
@@ -245,7 +246,7 @@ func scratchItems(o Options) ([]Item, []string, error) {
 func tokenOf(items []Item) string {
 	h := sha256.New()
 	for _, it := range items {
-		fmt.Fprintf(h, "%s|%s|%d\n", it.Kind, it.Path, it.Bytes)
+		fmt.Fprintf(h, "%s|%s|%d|%d\n", it.Kind, it.Path, it.Bytes, it.Last.UnixNano())
 	}
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
