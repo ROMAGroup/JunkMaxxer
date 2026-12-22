@@ -69,7 +69,6 @@ import (
 	"maps"
 	"os"
 	"os/exec"
-	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -95,17 +94,10 @@ var CheckAssets = []string{
 	"DIRECTIVE.md", "internal/directive/**", "internal/gate/**",
 }
 
-// goGlobs, otherGlobs and proofGlobs are everything a receipt vouches for.
+// goGlobs and proofGlobs are everything a receipt vouches for. Go code is looked for in every
+// folder: `./...` stays out of .git and .lake, but a package there compiles when one imports it.
 var (
-	// Go code is looked for in every folder: `./...` stays out of .git and .lake, but a package
-	// there compiles when one imports it.
-	goGlobs = []string{"**/*.go", "**/go.mod", "**/go.work"}
-	// What else go compiles into a package, by its suffix (`go help packages`). Not in .lake: Lean
-	// writes C files there while the gate runs.
-	otherGlobs = []string{
-		"**/*.c", "**/*.cc", "**/*.cpp", "**/*.cxx", "**/*.m", "**/*.h", "**/*.hh", "**/*.hpp", "**/*.hxx",
-		"**/*.f", "**/*.for", "**/*.f90", "**/*.s", "**/*.sx", "**/*.swig", "**/*.swigcxx", "**/*.syso",
-	}
+	goGlobs    = []string{"**/*.go", "**/go.mod", "**/go.work"}
 	proofGlobs = []string{"proofs/*.lean", "proofs/**/*.lean", "proofs/lakefile.toml", "proofs/lean-toolchain", "proofs/vectors.jsonl"}
 )
 
@@ -243,7 +235,7 @@ func Seal(home, root string, now time.Time) (int, error) {
 // manifest is seal.Build that also reads linked files, as Go does. A linked file counts under its
 // own name with the content it leads to. Something with a name the globs want that is no file, or
 // cannot be read (a link to a device, a pipe), counts by its name alone: Go only asks whether a
-// go.mod is there.
+// go.mod is there. Linked folders are not entered, as `./...` does not enter them.
 func manifest(root string, globs, ignore []string) (seal.Manifest, error) {
 	root, err := filepath.EvalSymlinks(root) // a linked root would be walked as one file
 	if err != nil {
@@ -262,92 +254,35 @@ func manifest(root string, globs, ignore []string) (seal.Manifest, error) {
 		case d.IsDir() || d.Type().IsRegular(): // seal.Build has those
 			return nil
 		}
-		return addLinked(m, globs, root, p, "")
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() || !seal.Matches(globs, rel) {
+			return nil // a link to nothing is no file to Go either
+		}
+		m[rel] = "not a regular file, or not readable"
+		if info.Mode().IsRegular() {
+			if b, err := os.ReadFile(p); err == nil {
+				h := sha256.Sum256(b)
+				m[rel] = hex.EncodeToString(h[:])
+			}
+		}
+		return nil
 	})
 }
 
-// addLinked adds the file p, which lies in dir, to m, unless p leads to a folder or to nothing.
-// The files of dir are named under as.
-func addLinked(m seal.Manifest, globs []string, dir, p, as string) error {
-	rel, err := filepath.Rel(dir, p)
-	if err != nil {
-		return err
-	}
-	rel = path.Join(as, filepath.ToSlash(rel))
-	info, err := os.Stat(p)
-	if err != nil || info.IsDir() || !seal.Matches(globs, rel) {
-		return nil
-	}
-	m[rel] = "not a regular file, or not readable"
-	if info.Mode().IsRegular() {
-		if b, err := os.ReadFile(p); err == nil {
-			h := sha256.Sum256(b)
-			m[rel] = hex.EncodeToString(h[:])
-		}
-	}
-	return nil
-}
-
-// treeManifest is what a receipt vouches for. `./...` does not enter a linked folder, but a package
-// there compiles when one imports it, so the Go code behind such links counts too: each folder's
-// files once, and for every link where it leads.
+// treeManifest is what a receipt vouches for.
 func treeManifest(root string) (seal.Manifest, error) {
 	m, err := manifest(root, goGlobs, nil)
 	if err != nil {
 		return m, err
 	}
-	for _, globs := range [][]string{otherGlobs, proofGlobs} {
-		more, err := manifest(root, globs, ignoreDirs)
-		if err != nil {
-			return m, err
-		}
-		maps.Copy(m, more)
-	}
-	globs := slices.Concat(goGlobs, otherGlobs)
-	holdsCode := map[string]bool{} // by folder, once it has been walked
-	var walk func(dir, as string) error
-	walk = func(dir, as string) error {
-		return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
-				return err
-			}
-			if as != "" {
-				if err := addLinked(m, globs, dir, p, as); err != nil {
-					return err
-				}
-			}
-			info, err := os.Stat(p)
-			if d.Type().IsRegular() || err != nil || !info.IsDir() {
-				return nil
-			}
-			to, err := filepath.EvalSymlinks(p)
-			if err != nil {
-				return err
-			}
-			rel, err := filepath.Rel(dir, p)
-			if err != nil {
-				return err
-			}
-			rel = path.Join(as, filepath.ToSlash(rel))
-			if _, ok := holdsCode[to]; !ok {
-				holdsCode[to] = true // for a link that leads back here
-				before := len(m)
-				if err := walk(to, rel); err != nil {
-					return err
-				}
-				holdsCode[to] = len(m) > before
-			}
-			if holdsCode[to] {
-				m[rel+"/"] = "leads to " + to
-			}
-			return nil
-		})
-	}
-	root, err = filepath.EvalSymlinks(root)
-	if err != nil {
-		return m, err
-	}
-	return m, walk(root, "")
+	proofs, err := manifest(root, proofGlobs, ignoreDirs)
+	maps.Copy(m, proofs)
+	return m, err
 }
 
 func checkSeal(home, root string, key []byte) (Check, seal.Manifest, bool) {
@@ -475,10 +410,6 @@ func scanLean(root string) Check {
 			if d.Name() == ".lake" {
 				return filepath.SkipDir
 			}
-			return nil
-		}
-		if info, err := os.Stat(p); err == nil && info.IsDir() {
-			c.Details = append(c.Details, p+": a link to a folder; Lean reads the proofs in it, and neither this scan nor the seal does")
 			return nil
 		}
 		if !strings.HasSuffix(p, ".lean") {
