@@ -30,6 +30,7 @@ Go, standard library only: rule 6 of the directive asks for one dependency-free 
 A speedup counts when it is measured on the same workload before and after, fixes the mechanism that made it slow (compute, cache misses, swapping, disk wait, network, heat) and not a symptom, and can be undone. A performance change is done when its baseline and result, its tradeoff and its rollback are written down; one that helped goes in [`WORKSTATION_PLAYBOOK.md`](WORKSTATION_PLAYBOOK.md). Waiting on bytes is usually what is slow on these machines, so moving less data beats clever code. Tuning advice for a person follows section 8 of the playbook.
 
 - **Measure with the tool, don't infer.** `jm probe` for the hardware, `jm tune -name X -- <cmd>` for the job count, `jm bench -name X -label before|after -- <cmd>` then `jm bench show X` for a claim. A run flagged as noisy proves nothing.
+- **Caches:** never purge the OS file cache; it is reclaimable, and purging forces rereads. Judge pressure by *available* memory. Evict idle build daemons only through `jm cache stop`, never by PID.
 - **Run heavy commands through `jm exec -- <cmd>`.** It caps jobs to the RAM budget, logs the full output and says whether the time went on computing or waiting.
 - **Optimizing a program:** start from `jm lab profile N`, change a copy and never the target's own folder, and report what `jm lab try N -label L -dir <copy>` says, `no-difference` and `broken` included ([`LAB.md`](LAB.md)).
 - **Agents share work through the queue** (`jm_queue_claim`, `jm_queue_done`), not messages. Over MCP, pass `jm_report` the cursor it last returned; an unchanged machine then costs a few bytes.
@@ -42,11 +43,10 @@ A speedup counts when it is measured on the same workload before and after, fixe
 
 ## The machine is someone's
 
-JunkMaxxer runs on people's own computers, so these need the operator's yes first, with the exact scope:
+JunkMaxxer runs on people's own computers, so these need the operator's yes first. Name the exact scope and the risk:
 
-- deleting anything outside your own build output, disk cleanup, registry edits
-- killing a process you don't recognise. Evict idle build daemons only through `jm cache stop`, never by PID
-- purging the OS file cache. It is reclaimable, and purging forces rereads: judge pressure by *available* memory
+- deleting files outside this repo that you didn't make, disk cleanup, registry edits
+- killing a process you don't recognise
 - system-wide settings, antivirus exclusions, and turning any security tool off, which is never permanent. Overclocking and firmware only when they asked for it
 - switching the background service, its agent or automatic changes on or off, or installing or removing it ([`SERVICE.md`](SERVICE.md)). `jm daemon status` and `jm evolve list` show what it already found: read them before tuning by hand
 - `jm hwtest -run -allow-pressure`, which makes the machine stutter: print the plan and ask ([`HARDWARE_TEST.md`](HARDWARE_TEST.md))
