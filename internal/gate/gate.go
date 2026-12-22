@@ -94,8 +94,9 @@ var CheckAssets = []string{
 	"DIRECTIVE.md", "internal/directive/**", "internal/gate/**",
 }
 
-// goGlobs and proofGlobs are everything a receipt vouches for. Go code is looked for in every
-// folder: `./...` stays out of .git and .lake, but a package there compiles when one imports it.
+// goGlobs and proofGlobs are everything a receipt vouches for. Go code is looked for in .lake too:
+// `./...` stays out of it, but a package there compiles when one imports it. Not in .git: a branch
+// called fix/gate.go is a file of that name there, and changes with every commit.
 var (
 	goGlobs    = []string{"**/*.go", "**/go.mod", "**/go.work"}
 	proofGlobs = []string{"proofs/*.lean", "proofs/**/*.lean", "proofs/lakefile.toml", "proofs/lean-toolchain", "proofs/vectors.jsonl"}
@@ -276,7 +277,7 @@ func manifest(root string, globs, ignore []string) (seal.Manifest, error) {
 
 // treeManifest is what a receipt vouches for.
 func treeManifest(root string) (seal.Manifest, error) {
-	m, err := manifest(root, goGlobs, nil)
+	m, err := manifest(root, goGlobs, []string{".git"})
 	if err != nil {
 		return m, err
 	}
@@ -695,6 +696,10 @@ func isTest(fn *ast.FuncDecl, prefix, arg string) bool {
 	return false
 }
 
+// lostResult is a result that `go test -json` passes on as output, which it does when the test last
+// printed a full 4096 bytes without ending the line.
+var lostResult = regexp.MustCompile(`^\x16--- (PASS|FAIL|SKIP): (\S+) \(`)
+
 // checkTests runs the Go tests uncached, reads the results from the JSON event stream, and holds
 // them to the tests the files declare. A program that ends itself with status 0 (from an init
 // function, or part-way through a test) is a pass to `go test`, so a passing exit code and passing
@@ -728,6 +733,9 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		if json.Unmarshal(sc.Bytes(), &ev) != nil {
 			tail = append(tail, sc.Text()) // build errors are plain text
 			continue
+		}
+		if m := lostResult.FindStringSubmatch(ev.Output); m != nil && ev.Action == "output" && m[2] == ev.Test {
+			ev.Action = strings.ToLower(m[1])
 		}
 		if ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip" {
 			ended[ev.Package+" "+ev.Test] = true

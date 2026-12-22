@@ -206,6 +206,30 @@ func TestEveryDeclaredTestMustReport(t *testing.T) {
 	})
 }
 
+// go test loses the result of a test that printed exactly a page; the gate reads it all the same.
+func TestAPageOfOutputDoesNotHideAResult(t *testing.T) {
+	for _, c := range []struct{ body, status, want string }{
+		{"", Pass, "2 tests passed"},
+		{"t.Skip()", Pass, "1 skipped themselves"},
+		{"t.Fail()", Fail, "1 test(s) failed"},
+	} {
+		home, root := fixture(t)
+		write(t, root, "page_test.go", "package fixture\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestPage(t *testing.T) {\n\tos.Stdout.Write(make([]byte, 4096))\n\t"+c.body+"\n}\n")
+		if got := status(check(t, home, root), "go test"); got.Status != c.status || !strings.Contains(got.Summary, c.want) {
+			t.Errorf("%s: %s: %s %v", c.body, got.Status, got.Summary, got.Details)
+		}
+	}
+}
+
+// A repository whose tests cannot be listed fails for that reason.
+func TestTestsThatCannotBeListedFail(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "bad_test.go", "not go\n")
+	if c := status(check(t, home, root), "go test"); c.Status != Fail || !strings.Contains(c.Summary, "cannot be listed") {
+		t.Fatalf("%s: %s", c.Status, c.Summary)
+	}
+}
+
 // An example with an output comment is a test too.
 func TestAnExampleMustReport(t *testing.T) {
 	home, root := fixture(t)
@@ -396,6 +420,7 @@ func TestAReceiptOutlivesWhatIsNotCode(t *testing.T) {
 	}
 	write(t, root, "proofs/.lake/build/ir/Main.c", "// Lean wrote this")
 	write(t, root, "README.md", "words")
+	write(t, root, ".git/refs/heads/fix/gate.go", "0123456789") // a commit on the branch fix/gate.go
 	write(t, root, "node_modules/x/index.js", "")
 	link(t, root, "node_modules/me", "..") // as npm links a package to itself
 	if _, err := Verify(home, receipt); err != nil {
