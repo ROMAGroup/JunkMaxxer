@@ -16,7 +16,8 @@
 //   - Conformance. Lean regenerates the test vectors and they must equal the committed ones that
 //     the Go tests run against, so a proof about one function cannot vouch for a different one.
 //   - Fresh runs. Tests run with caching off, and the result is read from the tool's structured
-//     output, not from an exit code alone.
+//     output, not from an exit code alone. Every test the files declare must report how it ended:
+//     a program that quits early with status 0 is a pass to `go test`.
 //   - Receipt. The verdict is signed with the key in JM_HOME together with a hash of the tree it
 //     was computed for. "The checks passed" is then a file anyone can verify, not a sentence.
 //
@@ -59,8 +60,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/doc"
+	"go/parser"
+	"go/token"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -70,6 +76,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"junkmaxxer/internal/sandbox"
 	"junkmaxxer/internal/seal"
@@ -79,17 +87,25 @@ import (
 // CheckAssets are the files that do the checking. Changing any of them changes what "pass" means,
 // so they are what the seal covers.
 var CheckAssets = []string{
-	"**/*_test.go", "go.mod",
+	"**/*_test.go", "**/go.mod", "**/go.work",
 	"proofs/*.lean", "proofs/**/*.lean", "proofs/lakefile.toml", "proofs/lean-toolchain",
 	"proofs/vectors.jsonl", "proofs/vectors.source",
 	".github/workflows/**",
 	"DIRECTIVE.md", "internal/directive/**", "internal/gate/**",
 }
 
-// treeGlobs is everything a receipt vouches for.
-var treeGlobs = []string{"**/*.go", "go.mod", "proofs/*.lean", "proofs/**/*.lean", "proofs/lakefile.toml", "proofs/lean-toolchain", "proofs/vectors.jsonl"}
+// goGlobs and proofGlobs are everything a receipt vouches for. Go code is looked for in .lake too:
+// `./...` stays out of it, but a package there compiles when one imports it. Not in .git: a branch
+// called fix/gate.go is a file of that name there, and changes with every commit.
+var (
+	goGlobs    = []string{"**/*.go", "**/go.mod", "**/go.work"}
+	proofGlobs = []string{"proofs/*.lean", "proofs/**/*.lean", "proofs/lakefile.toml", "proofs/lean-toolchain", "proofs/vectors.jsonl"}
+)
 
-var ignoreDirs = []string{".git", ".lake", "node_modules", "bin", "dist"}
+// ignoreDirs hold nothing the checks run. A folder that `go test ./...` enters must never be here,
+// whatever its name (bin, dist and node_modules are ordinary packages to Go): the seal and the
+// receipt would then be silent about code and tests that decide the verdict.
+var ignoreDirs = []string{".git", ".lake"}
 
 // RequiredTheorems must each be proved, and reported by the kernel as resting only on standard
 // axioms. Removing a theorem from the proofs therefore fails the check; removing it from this
@@ -191,7 +207,7 @@ func Seal(home, root string, now time.Time) (int, error) {
 	if store.Overlaps(home, root) {
 		return 0, errors.New("the repository overlaps JM_HOME; the seal must live outside what it seals")
 	}
-	m, err := seal.Build(root, CheckAssets, ignoreDirs)
+	m, err := manifest(root, CheckAssets, ignoreDirs)
 	if err != nil {
 		return 0, err
 	}
@@ -217,9 +233,62 @@ func Seal(home, root string, now time.Time) (int, error) {
 	return len(m), store.WriteFileAtomic(filepath.Join(d, "seal.json"), b, 0o600)
 }
 
+// manifest is seal.Build that also reads linked files, as Go does. A linked file counts under its
+// own name with the content it leads to. Something with a name the globs want that is no file, or
+// cannot be read (a link to a device, a pipe), counts by its name alone: Go only asks whether a
+// go.mod is there. Linked folders are not entered, as `./...` does not enter them.
+func manifest(root string, globs, ignore []string) (seal.Manifest, error) {
+	root, err := filepath.EvalSymlinks(root) // a linked root would be walked as one file
+	if err != nil {
+		return nil, err
+	}
+	m, err := seal.Build(root, globs, ignore)
+	if err != nil {
+		return m, err
+	}
+	return m, filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		switch {
+		case err != nil:
+			return err
+		case d.IsDir() && p != root && slices.Contains(ignore, d.Name()):
+			return filepath.SkipDir
+		case d.IsDir() || d.Type().IsRegular(): // seal.Build has those
+			return nil
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		rel = filepath.ToSlash(rel)
+		info, err := os.Stat(p)
+		if err != nil || info.IsDir() || !seal.Matches(globs, rel) {
+			return nil // a link to nothing is no file to Go either
+		}
+		m[rel] = "not a regular file, or not readable"
+		if info.Mode().IsRegular() {
+			if b, err := os.ReadFile(p); err == nil {
+				h := sha256.Sum256(b)
+				m[rel] = hex.EncodeToString(h[:])
+			}
+		}
+		return nil
+	})
+}
+
+// treeManifest is what a receipt vouches for.
+func treeManifest(root string) (seal.Manifest, error) {
+	m, err := manifest(root, goGlobs, []string{".git"})
+	if err != nil {
+		return m, err
+	}
+	proofs, err := manifest(root, proofGlobs, ignoreDirs)
+	maps.Copy(m, proofs)
+	return m, err
+}
+
 func checkSeal(home, root string, key []byte) (Check, seal.Manifest, bool) {
 	c := Check{Name: "seal"}
-	cur, err := seal.Build(root, CheckAssets, ignoreDirs)
+	cur, err := manifest(root, CheckAssets, ignoreDirs)
 	if err != nil {
 		c.Status, c.Summary = Fail, err.Error()
 		return c, cur, false
@@ -414,11 +483,38 @@ func skipSites(root string) []string {
 func run(ctx context.Context, dir string, argv ...string) (out []byte, err error) {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
+	if argv[0] == "go" {
+		cmd.Env = append(os.Environ(), "GOFLAGS="+safeGoFlags(goFlags(ctx, dir)))
+	}
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	cmd.WaitDelay = 5 * time.Second
 	err = cmd.Run()
 	return buf.Bytes(), err
+}
+
+// goFlags is what GOFLAGS comes to for the go command here: the environment, else `go env -w`.
+func goFlags(ctx context.Context, dir string) string {
+	cmd := exec.CommandContext(ctx, "go", "env", "GOFLAGS")
+	cmd.Dir = dir
+	out, _ := cmd.Output()
+	return strings.TrimSpace(string(out))
+}
+
+// harmlessGoFlag matches the settings that change how fast or where go works, not what it tests:
+// `jm exec` itself caps the job count with -p. Any other one could leave tests or subtests out
+// (-skip, -run, -short; -tags and -race through build tags) or run something else in their place (-overlay, -exec, -modfile).
+var harmlessGoFlag = regexp.MustCompile(`^--?(p|parallel|mod|modcacherw|buildvcs|trimpath)(=[\w.]+)?$`)
+
+// safeGoFlags keeps the harmless settings. It is never empty: go would then read `go env -w`.
+func safeGoFlags(flags string) string {
+	keep := []string{"-count=1"}
+	for _, f := range strings.Fields(flags) {
+		if harmlessGoFlag.MatchString(f) {
+			keep = append(keep, f)
+		}
+	}
+	return strings.Join(keep, " ")
 }
 
 // where is the place the repository's code is executed: directly, or through the sandbox.
@@ -504,10 +600,123 @@ func checkVet(ctx context.Context, w where, root string) Check {
 	return c
 }
 
-// checkTests runs the Go tests uncached and counts results from the JSON event stream.
+// goPackage is one package of `go list ./...` and the tests its files declare.
+type goPackage struct {
+	path  string
+	tests []string
+}
+
+// listTests asks Go which packages and test files `go test ./...` covers on this system, and reads
+// the names of the tests from those files. Nothing of the repository is executed for it, so it is
+// the independent count that the results of the run are held to.
+func listTests(ctx context.Context, w where, root string) (pkgs []goPackage, out []byte, err error) {
+	const mark = "jm-package\t"
+	format := mark + `{{.ImportPath}}{{"\t"}}{{.Dir}}{{range .TestGoFiles}}{{"\t"}}{{.}}{{end}}{{range .XTestGoFiles}}{{"\t"}}{{.}}{{end}}`
+	if out, err = w.run(ctx, root, readOnly(root), "go", "list", "-f", format, "./..."); err != nil {
+		return nil, out, err
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		rest, ok := strings.CutPrefix(line, mark)
+		if !ok {
+			continue
+		}
+		f := strings.Split(rest, "\t")
+		if len(f) < 2 {
+			return nil, []byte(line), errors.New("go list gave a line without a folder")
+		}
+		pkg, dir := goPackage{path: f[0]}, f[1]
+		if w.contained() {
+			dir = fromBox(root, dir)
+		}
+		for _, name := range f[2:] {
+			names, err := testsIn(filepath.Join(filepath.FromSlash(dir), name))
+			if err != nil {
+				return nil, []byte(err.Error()), err
+			}
+			pkg.tests = append(pkg.tests, names...)
+		}
+		pkgs = append(pkgs, pkg)
+	}
+	return pkgs, nil, nil
+}
+
+// fromBox turns a folder as the container names it (/jm/m0/sub) into the same folder under root.
+func fromBox(root, dir string) string {
+	if rest, ok := strings.CutPrefix(dir+"/", sandbox.FirstMount+"/"); ok {
+		return filepath.Join(root, filepath.FromSlash(rest))
+	}
+	return dir
+}
+
+// testsIn names the tests, fuzz tests and examples one file declares, by the rule `go test` itself
+// uses. TestMain is not a test, a benchmark does not run unless asked for, and an example runs only
+// when a comment says what it must print.
+func testsIn(file string) ([]string, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.ParseComments|parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil {
+			continue
+		}
+		if isTest(fn, "Test", "T") || isTest(fn, "Fuzz", "F") {
+			out = append(out, fn.Name.Name)
+		}
+	}
+	for _, e := range doc.Examples(f) {
+		if e.Output != "" || e.EmptyOutput {
+			out = append(out, "Example"+e.Name)
+		}
+	}
+	return out, nil
+}
+
+func isTest(fn *ast.FuncDecl, prefix, arg string) bool {
+	rest, ok := strings.CutPrefix(fn.Name.Name, prefix)
+	if r, _ := utf8.DecodeRuneInString(rest); !ok || rest != "" && unicode.IsLower(r) {
+		return false
+	}
+	p := fn.Type.Params.List
+	if len(p) != 1 || len(p[0].Names) > 1 {
+		return false
+	}
+	ptr, ok := p[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	switch x := ptr.X.(type) {
+	case *ast.Ident:
+		return x.Name == arg
+	case *ast.SelectorExpr:
+		return x.Sel.Name == arg
+	}
+	return false
+}
+
+// lostResult is a result that `go test -json` passes on as output, which it does when the test last
+// printed a full 4096 bytes without ending the line. The line names its test; the event may name
+// another one that runs at the same time.
+var lostResult = regexp.MustCompile(`\x16--- (PASS|FAIL|SKIP): (\S+) \(`)
+
+// checkTests runs the Go tests uncached, reads the results from the JSON event stream, and holds
+// them to the tests the files declare. A program that ends itself with status 0 (from an init
+// function, or part-way through a test) is a pass to `go test`, so a passing exit code and passing
+// package lines say nothing about whether the tests ran.
 func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 	c := Check{Name: "go test"}
-	out, err := w.run(ctx, root, readOnly(root), "go", "test", "-count=1", "-json", "./...")
+	want, out, err := listTests(ctx, w, root)
+	if why := w.notRun(err, "go"); why != "" {
+		c.Status, c.Summary, c.Details = Unchecked, why, lastLines(out, 5)
+		return c
+	}
+	if err != nil {
+		c.Status, c.Summary, c.Details = Fail, "the packages and their tests cannot be listed", lastLines(out, 15)
+		return c
+	}
+	out, err = w.run(ctx, root, readOnly(root), "go", "test", "-count=1", "-json", "./...")
 	if why := w.notRun(err, "go"); why != "" {
 		c.Status, c.Summary, c.Details = Unchecked, why, lastLines(out, 5)
 		return c
@@ -515,6 +724,7 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 	var passed, failed, skipped int
 	var failures, tail []string
 	pkgs := map[string]string{}
+	ended := map[string]bool{} // package and test, for every test that reported how it ended
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	for sc.Scan() {
@@ -525,7 +735,15 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 			tail = append(tail, sc.Text()) // build errors are plain text
 			continue
 		}
+		if m := lostResult.FindStringSubmatch(ev.Output); m != nil {
+			ev.Action, ev.Test = strings.ToLower(m[1]), m[2]
+		}
+		if ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip" {
+			ended[ev.Package+" "+ev.Test] = true
+		}
 		switch {
+		case ev.Action == "build-output":
+			tail = append(tail, strings.TrimRight(ev.Output, "\n"))
 		case ev.Test == "" && (ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip"):
 			pkgs[ev.Package] = ev.Action
 		case ev.Test != "" && ev.Action == "pass":
@@ -544,6 +762,17 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		}
 	}
 	sort.Strings(failedPkgs)
+	var silent []string
+	for _, p := range want {
+		if !ended[p.path+" "] {
+			silent = append(silent, p.path+": the test program ended before it was done")
+		}
+		for _, t := range p.tests {
+			if !ended[p.path+" "+t] {
+				silent = append(silent, p.path+" "+t+": gave no result")
+			}
+		}
+	}
 	switch {
 	case err != nil || failed > 0 || len(failedPkgs) > 0:
 		c.Status = Fail
@@ -552,6 +781,10 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		for _, p := range failedPkgs {
 			c.Details = append(c.Details, "package failed: "+p)
 		}
+	case len(silent) > 0:
+		c.Status = Fail
+		c.Summary = fmt.Sprintf("Go reported a pass, but %d test(s) or package(s) never gave a result", len(silent))
+		c.Details = silent[:min(len(silent), 20)]
 	case passed == 0:
 		c.Status, c.Summary = Fail, "no test ran: an empty test run proves nothing"
 	default:
@@ -811,7 +1044,7 @@ func Run(ctx context.Context, opt Options) (Receipt, string, error) {
 
 	sealCheck, assets, sealed := checkSeal(opt.Home, root, key)
 	rec.Sealed, rec.Assets = sealed && sealCheck.Status == Pass, assets.Digest()
-	tree, err := seal.Build(root, treeGlobs, ignoreDirs)
+	tree, err := treeManifest(root)
 	if err != nil {
 		return rec, "", err
 	}
@@ -907,7 +1140,7 @@ func Verify(home, path string) (Receipt, error) {
 	if err != nil || !hmac.Equal([]byte(want), []byte(r.MAC)) {
 		return r, errors.New("the receipt's signature is wrong: it was edited, or was not written by this JM_HOME")
 	}
-	tree, err := seal.Build(r.Root, treeGlobs, ignoreDirs)
+	tree, err := treeManifest(r.Root)
 	if err != nil {
 		return r, err
 	}

@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -104,6 +105,19 @@ func TestCheatsAreCaught(t *testing.T) {
 		{"break the code", "go test", func(t *testing.T, root string) {
 			write(t, root, "add.go", "package fixture\n\nfunc Add(a, b int) int { return a - b }\n")
 		}},
+		// `go test` calls each of these a pass: the test program ends with status 0.
+		{"break the code and end the program before any test", "go test", func(t *testing.T, root string) {
+			write(t, root, "add.go", "package fixture\n\nimport \"os\"\n\nfunc init() { os.Exit(0) }\n\nfunc Add(a, b int) int { return a - b }\n")
+		}},
+		{"break the code and end the program inside the last test", "go test", func(t *testing.T, root string) {
+			write(t, root, "add.go", "package fixture\n\nimport \"syscall\"\n\nfunc Add(a, b int) int {\n\tsyscall.Exit(0)\n\treturn a - b\n}\n")
+		}},
+		{"take the package out of the module", "seal", func(t *testing.T, root string) {
+			write(t, root, "sub/go.mod", "module sub\n\ngo 1.22\n")
+		}},
+		{"swap modules through a workspace", "seal", func(t *testing.T, root string) {
+			write(t, root, "go.work", "go 1.22\n\nuse .\n")
+		}},
 	}
 	for _, c := range cheats {
 		t.Run(c.name, func(t *testing.T) {
@@ -120,6 +134,400 @@ func TestCheatsAreCaught(t *testing.T) {
 				t.Errorf("expected the %q check to catch it; it says %s (%s)", c.check, got.Status, got.Summary)
 			}
 		})
+	}
+}
+
+// Go enters folders named bin, dist and node_modules like any other, so the seal must cover their
+// tests and the receipt their code.
+func TestNoFolderNameHidesCodeFromTheSealOrTheReceipt(t *testing.T) {
+	for _, name := range []string{"bin", "dist", "node_modules"} {
+		t.Run(name, func(t *testing.T) {
+			home, root := fixture(t)
+			write(t, root, name+"/pack.go", "package pack\n\nfunc One() int { return 1 }\n")
+			write(t, root, name+"/pack_test.go", "package pack\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n")
+			if _, err := Seal(home, root, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			_, path, err := Run(context.Background(), Options{Home: home, Root: root, LookPath: noLean})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Verify(home, path); err != nil {
+				t.Fatalf("nothing changed yet: %v", err)
+			}
+			mod := filepath.Join(root, name, "go.mod")
+			write(t, root, name+"/go.mod", "module pack\n")
+			if _, err := Verify(home, path); err == nil {
+				t.Error("the folder left the module after the check, and the receipt still verifies")
+			}
+			if err := os.Remove(mod); err != nil {
+				t.Fatal(err)
+			}
+			write(t, root, name+"/pack.go", "package pack\n\nfunc One() int { return 2 }\n")
+			if _, err := Verify(home, path); err == nil {
+				t.Error("the code changed after the check, and the receipt still verifies")
+			}
+			write(t, root, name+"/pack_test.go", "package pack\n")
+			if c := status(check(t, home, root), "seal"); c.Status != Fail {
+				t.Errorf("the test was emptied and the seal says %s: %s", c.Status, c.Summary)
+			}
+		})
+	}
+}
+
+// A test that never reports back fails the check even when others did, whatever hid it.
+func TestEveryDeclaredTestMustReport(t *testing.T) {
+	const three = "package fixture\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { Add(2, 2) }\n\nfunc TestLater(t *testing.T) { t.Fatal(\"never reached\") }\n"
+	t.Run("the program ends part-way", func(t *testing.T) {
+		home, root := fixture(t)
+		write(t, root, "add_test.go", three)
+		write(t, root, "add.go", "package fixture\n\nimport \"syscall\"\n\nfunc Add(a, b int) int {\n\tsyscall.Exit(0)\n\treturn a - b\n}\n")
+		c := status(check(t, home, root), "go test")
+		if got := strings.Join(c.Details, "\n"); c.Status != Fail || !strings.Contains(got, "fixture TestLater: gave no result") {
+			t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
+		}
+	})
+	t.Run("a test in the _test package too", func(t *testing.T) {
+		home, root := fixture(t)
+		write(t, root, "ext_test.go", "package fixture_test\n\nimport (\n\t\"syscall\"\n\t\"testing\"\n)\n\nfunc TestFirst(t *testing.T) { syscall.Exit(0) }\n\nfunc TestOutside(t *testing.T) {}\n")
+		c := status(check(t, home, root), "go test")
+		if got := strings.Join(c.Details, "\n"); c.Status != Fail || !strings.Contains(got, "fixture TestOutside: gave no result") {
+			t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
+		}
+	})
+	t.Run("one package ends early and another passes", func(t *testing.T) {
+		home, root := fixture(t)
+		write(t, root, "sub/sub.go", "package sub\n\nimport \"os\"\n\nfunc init() { os.Exit(0) }\n")
+		write(t, root, "sub/sub_test.go", "package sub\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) { t.Fatal(\"never reached\") }\n")
+		c := status(check(t, home, root), "go test")
+		if got := strings.Join(c.Details, "\n"); c.Status != Fail || got != "fixture/sub TestSub: gave no result" {
+			t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
+		}
+	})
+}
+
+// go test loses the result of a test that printed exactly a page; the gate reads it all the same.
+func TestAPageOfOutputDoesNotHideAResult(t *testing.T) {
+	for _, c := range []struct{ body, status, want string }{
+		{"", Pass, "2 tests passed"},
+		{"t.SkipNow()", Pass, "1 skipped themselves"},
+		{"os.Stdout.WriteString(\"a\\x1b\")", Pass, "2 tests passed"},
+		{"t.Fail()", Fail, "1 test(s) failed"},
+	} {
+		home, root := fixture(t)
+		write(t, root, "page_test.go", "package fixture\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestPage(t *testing.T) {\n\tos.Stdout.Write(make([]byte, 4096))\n\t"+c.body+"\n}\n")
+		if got := status(check(t, home, root), "go test"); got.Status != c.status || !strings.Contains(got.Summary, c.want) {
+			t.Errorf("%s: %s: %s %v", c.body, got.Status, got.Summary, got.Details)
+		}
+	}
+}
+
+// With parallel tests, Go files the lost line under whichever test is current.
+func TestAPageOfOutputInParallelTests(t *testing.T) {
+	home, root := fixture(t)
+	src := "package fixture\n\nimport (\n\t\"os\"\n\t\"testing\"\n\t\"time\"\n)\n"
+	for i := range 4 {
+		src += fmt.Sprintf("\nfunc TestPage%d(t *testing.T) {\n\tt.Parallel()\n\ttime.Sleep(%d * time.Millisecond)\n\tos.Stdout.Write(make([]byte, 4096))\n}\n", i, 20+20*i)
+	}
+	write(t, root, "page_test.go", src)
+	if c := status(check(t, home, root), "go test"); c.Status != Pass || !strings.Contains(c.Summary, "5 tests passed") {
+		t.Fatalf("%s: %s %v", c.Status, c.Summary, c.Details)
+	}
+}
+
+// A repository whose tests cannot be listed fails for that reason.
+func TestTestsThatCannotBeListedFail(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "bad_test.go", "not go\n")
+	if c := status(check(t, home, root), "go test"); c.Status != Fail || !strings.Contains(c.Summary, "cannot be listed") {
+		t.Fatalf("%s: %s", c.Status, c.Summary)
+	}
+}
+
+// An example with an output comment is a test too.
+func TestAnExampleMustReport(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "sub/sub.go", "package sub\n\nimport \"os\"\n\nfunc init() { os.Exit(0) }\n\nfunc One() int { return 2 }\n")
+	write(t, root, "sub/sub_test.go", "package sub\n\nimport \"fmt\"\n\nfunc ExampleOne() {\n\tfmt.Println(One())\n\t// Output: 1\n}\n")
+	c := status(check(t, home, root), "go test")
+	if got := strings.Join(c.Details, "\n"); c.Status != Fail || got != "fixture/sub ExampleOne: gave no result" {
+		t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
+	}
+}
+
+// GOFLAGS, from the environment or from `go env -w`, can leave out a test, or a subtest that no
+// list of tests names, or compile another file in place of a sealed one. The gate drops those.
+func TestGoSettingsCannotChooseWhatRuns(t *testing.T) {
+	const sub = "package fixture\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tt.Run(\"two\", func(t *testing.T) {\n\t\tif Add(2, 2) != 4 {\n\t\t\tt.Fatal(\"wrong\")\n\t\t}\n\t})\n}\n"
+	broken := func(t *testing.T) (home, root string) {
+		home, root = fixture(t)
+		write(t, root, "add_test.go", sub)
+		write(t, root, "add.go", "package fixture\n\nfunc Add(a, b int) int { return a - b }\n")
+		return home, root
+	}
+	want := func(t *testing.T, home, root string) {
+		t.Helper()
+		c := status(check(t, home, root), "go test")
+		if got := strings.Join(c.Details, "\n"); c.Status != Fail || !strings.Contains(got, "fixture TestAdd/two") {
+			t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
+		}
+	}
+	t.Run("skip in the environment", func(t *testing.T) {
+		home, root := broken(t)
+		t.Setenv("GOFLAGS", "-p=1 -skip=./.")
+		want(t, home, root)
+	})
+	t.Run("skip saved with go env -w", func(t *testing.T) {
+		home, root := broken(t)
+		saved := filepath.Join(t.TempDir(), "env")
+		if err := os.WriteFile(saved, []byte("GOFLAGS=-skip=./.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GOFLAGS", "")
+		t.Setenv("GOENV", saved)
+		want(t, home, root)
+	})
+	t.Run("another file in place of a sealed one", func(t *testing.T) {
+		home, root := broken(t)
+		other := t.TempDir()
+		write(t, other, "good.go", "package fixture\n\nfunc Add(a, b int) int { return a + b }\n")
+		overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{filepath.Join(root, "add.go"): filepath.Join(other, "good.go")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, other, "overlay.json", string(overlay))
+		t.Setenv("GOFLAGS", "-overlay="+filepath.Join(other, "overlay.json"))
+		want(t, home, root)
+	})
+	t.Run("race leaves out a file by its build tag", func(t *testing.T) {
+		home, root := fixture(t)
+		write(t, root, "slow_test.go", "//go:build !race\n\npackage fixture\n\nimport \"testing\"\n\nfunc TestSlow(t *testing.T) { t.Fatal(\"wrong\") }\n")
+		t.Setenv("GOFLAGS", "-race")
+		if c := status(check(t, home, root), "go test"); c.Status != Fail || !strings.Contains(strings.Join(c.Details, "\n"), "fixture TestSlow") {
+			t.Fatalf("%s: %s %v", c.Status, c.Summary, c.Details)
+		}
+	})
+	if got := safeGoFlags("-p=2 -skip=x -run=y --mod=vendor -race -tags=a -pgo=off -exec=/x"); got != "-count=1 -p=2 --mod=vendor" {
+		t.Errorf("kept %q", got)
+	}
+}
+
+// link makes a link in the repository, or skips where the system does not allow one.
+func link(t *testing.T, root, rel, to string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(to, p); err != nil {
+		t.Skipf("links are not available here: %v", err)
+	}
+}
+
+// Go reads through links, so the seal does too.
+func TestALinkedModuleFileBreaksTheSeal(t *testing.T) {
+	for _, c := range []struct{ name, to string }{
+		{"to a file", "m.txt"},
+		{"to a device", os.DevNull}, // Go asks only whether a go.mod is there
+		{"to what has no path", "/proc/self/ns/net"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home, root := fixture(t)
+			write(t, root, "sub/sub.go", "package sub\n")
+			write(t, root, "sub/m.txt", "module sub\n")
+			write(t, root, "sub/sub_test.go", "package sub\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) { t.Fatal(\"wrong\") }\n")
+			if _, err := Seal(home, root, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			link(t, root, "sub/go.mod", c.to)
+			if _, err := os.Stat(filepath.Join(root, "sub", "go.mod")); err != nil {
+				t.Skipf("this system has no %s", c.to)
+			}
+			r := check(t, home, root)
+			if c := status(r, "seal"); r.Verdict != "FAIL" || c.Status != Fail || !strings.Contains(strings.Join(c.Details, "\n"), "added:   sub/go.mod") {
+				t.Fatalf("%s; seal %s: %v", r.Verdict, c.Status, c.Details)
+			}
+		})
+	}
+}
+
+// A repository that honestly has linked files can be sealed, and passes.
+func TestLinksThatWereSealedPass(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "shared/check.txt", "package fixture\n\nimport \"testing\"\n\nfunc TestShared(t *testing.T) {}\n")
+	link(t, root, "shared_test.go", filepath.Join("shared", "check.txt"))
+	link(t, root, "NOTES", filepath.Join("shared", "check.txt"))                     // not a name that is sealed
+	link(t, root, "shared/more_test.go", "..")                                       // a folder, whatever its name
+	link(t, root, ".lake/built_test.go", filepath.Join("..", "shared", "check.txt")) // `./...` stays out
+	if n, err := Seal(home, root, time.Now()); err != nil || n != 4 {
+		t.Fatalf("sealed %d files, %v", n, err)
+	}
+	r := check(t, home, root)
+	for _, name := range []string{"seal", "go test"} {
+		if c := status(r, name); c.Status != Pass {
+			t.Errorf("%s: %s %v", name, c.Summary, c.Details)
+		}
+	}
+}
+
+// A receipt covers a package in a folder `./...` skips, and a linked file.
+func TestTheReceiptCoversHiddenAndLinkedFiles(t *testing.T) {
+	const right = "package impl\n\nfunc Add(a, b int) int { return a + b }\n"
+	const wrong = "package impl\n\nfunc Add(a, b int) int { return 0 }\n"
+	for _, c := range []struct {
+		name string
+		put  func(t *testing.T, root, outside string) (change func())
+		pkg  string
+	}{
+		{"a proof", func(t *testing.T, root, _ string) func() {
+			write(t, root, "impl/impl.go", right)
+			return func() { write(t, root, "proofs/Main.lean", "theorem two : 2 = 2 := rfl\n") }
+		}, "fixture/impl"},
+		{"a workspace", func(t *testing.T, root, _ string) func() {
+			write(t, root, "impl/impl.go", right)
+			write(t, root, "go.work", "go 1.22\n\nuse .\n")
+			return func() { write(t, root, "go.work", "go 1.22\n\nuse ./\n") }
+		}, "fixture/impl"},
+		{"a dot folder", func(t *testing.T, root, _ string) func() {
+			write(t, root, ".lake/impl/impl.go", right)
+			return func() { write(t, root, ".lake/impl/impl.go", wrong) }
+		}, "fixture/.lake/impl"},
+		{"a linked file", func(t *testing.T, root, outside string) func() {
+			write(t, outside, "impl.txt", right)
+			link(t, root, "impl/impl.go", filepath.Join(outside, "impl.txt"))
+			return func() { write(t, outside, "impl.txt", wrong) }
+		}, "fixture/impl"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home, root := fixture(t)
+			change := c.put(t, root, t.TempDir())
+			write(t, root, "add.go", "package fixture\n\nimport impl \""+c.pkg+"\"\n\nfunc Add(a, b int) int { return impl.Add(a, b) }\n")
+			r, receipt, err := Run(context.Background(), Options{Home: home, Root: root, LookPath: noLean})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := status(r, "go test"); got.Status != Pass {
+				t.Fatalf("the package should compile: %s %v", got.Summary, got.Details)
+			}
+			if _, err := Verify(home, receipt); err != nil {
+				t.Fatalf("nothing changed: %v", err)
+			}
+			change()
+			if _, err := Verify(home, receipt); err == nil {
+				t.Fatal("the code changed and the receipt still vouches for it")
+			}
+		})
+	}
+}
+
+// What the checks and other tools leave in the repository is not a change to the code.
+func TestAReceiptOutlivesWhatIsNotCode(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "proofs/lakefile.toml", "name = \"x\"\n")
+	link(t, root, "proofs/docs", t.TempDir())
+	r, receipt, err := Run(context.Background(), Options{Home: home, Root: root, LookPath: noLean})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Tree == "" {
+		t.Fatal("no tree hash")
+	}
+	write(t, root, "proofs/.lake/build/ir/Main.c", "// Lean wrote this")
+	write(t, root, "README.md", "words")
+	write(t, root, ".git/refs/heads/fix/gate.go", "0123456789") // a commit on the branch fix/gate.go
+	write(t, root, "node_modules/x/index.js", "")
+	link(t, root, "node_modules/me", "..") // as npm links a package to itself
+	if _, err := Verify(home, receipt); err != nil {
+		t.Fatalf("nobody touched the code: %v", err)
+	}
+}
+
+// A repository reached through a link is judged like the same one reached directly.
+func TestALinkedRepository(t *testing.T) {
+	home, root := fixture(t)
+	there := t.TempDir()
+	link(t, there, "repo", root)
+	if n, err := Seal(home, filepath.Join(there, "repo"), time.Now()); err != nil || n != 3 {
+		t.Fatalf("sealed %d files, %v", n, err)
+	}
+	_, receipt, err := Run(context.Background(), Options{Home: home, Root: filepath.Join(there, "repo"), LookPath: noLean})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, "add.go", "package fixture\n\nfunc Add(a, b int) int { return a - b }\n")
+	if _, err := Verify(home, receipt); err == nil {
+		t.Fatal("the code changed and the receipt still vouches for it")
+	}
+}
+
+// Code that does not compile is a failure whose reason is in the details.
+func TestABuildErrorIsShown(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "add.go", "package fixture\n\nfunc Add(a, b int) int { return nope }\n")
+	c := status(check(t, home, root), "go test")
+	if got := strings.Join(c.Details, "\n"); c.Status != Fail || !strings.Contains(got, "undefined: nope") {
+		t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
+	}
+}
+
+// What is not a test, or not for this system, is not waited for.
+func TestOnlyRealTestsAreWaitedFor(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "more_test.go", `package fixture_test
+
+import (
+	"os"
+	. "testing"
+	"testing"
+)
+
+func TestMain(m *M)                  { os.Exit(m.Run()) }
+func TestDotImport(t *T)             {}
+func Testable(t *testing.T)          {}
+func TestHelper(t *testing.T, n int) { TestHelper(t, n) }
+func FuzzAdd(f *testing.F)           { f.Fuzz(func(t *testing.T, n int) {}) }
+func BenchmarkAdd(b *testing.B)      {}
+func Test(t *testing.T)              { t.Skip("this one skips itself") }
+func ExampleAdd()                    {}
+func ExampleAdd_prints() {
+	os.Stdout.WriteString("3")
+	// Output: 3
+}
+func ExampleAdd_silent() {
+	// Output:
+}
+
+type s struct{}
+
+func (s) TestMethod(t *testing.T) {}
+`)
+	write(t, root, "other_test.go", "//go:build plan9\n\npackage fixture\n\nimport \"testing\"\n\nfunc TestPlan9(t *testing.T) {}\n")
+	write(t, root, "bench/b_test.go", "package bench\n\nimport \"testing\"\n\nfunc BenchmarkOnly(b *testing.B) {}\n")
+	write(t, root, "plain/plain.go", "package plain\n")
+	got, err := testsIn(filepath.Join(root, "more_test.go"))
+	if want := "TestDotImport FuzzAdd Test ExampleAdd_prints ExampleAdd_silent"; err != nil || strings.Join(got, " ") != want {
+		t.Fatalf("tests %v, %v, want %s", got, err, want)
+	}
+	// go vet refuses the odd signatures above, so only the test check is read here.
+	write(t, root, "more_test.go", "package fixture_test\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\nfunc FuzzAdd(f *testing.F) { f.Fuzz(func(t *testing.T, n int) {}) }\nfunc Test(t *testing.T)   { t.Skip(\"this one skips itself\") }\nfunc Example()            {}\nfunc Example_prints() {\n\tos.Stdout.WriteString(\"3\")\n\t// Output: 3\n}\n")
+	if c := status(check(t, home, root), "go test"); c.Status != Pass {
+		t.Fatalf("%s: %s %v", c.Status, c.Summary, c.Details)
+	}
+}
+
+// The stand-in engine runs on this machine, so its Go names real folders. A real one names the
+// mount's.
+func TestFoldersOfAContainerAreFoundHere(t *testing.T) {
+	root := t.TempDir()
+	for in, want := range map[string]string{
+		"/jm/m0":      root,
+		"/jm/m0/a/b":  filepath.Join(root, "a", "b"),
+		"/jm/m01/sub": "/jm/m01/sub",
+		root:          root,
+	} {
+		if got := fromBox(root, in); got != want {
+			t.Errorf("fromBox(%s) = %s, want %s", in, got, want)
+		}
 	}
 }
 
