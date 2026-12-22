@@ -401,7 +401,7 @@ func (l Lab) Try(t Target, v Variant) (Result, error) {
 	}
 	cache := l.loadBaseline(t.Name)
 	var base []float64
-	baseOut := ""
+	baseOut, timedAt := "", cache.Time // reused runs keep their age, so they do expire
 	plan := t.Plan()
 	cmdKey := strings.Join(t.Build, "\x00") + "\x01" + strings.Join(t.Run, "\x00")
 	if cache.Fingerprint == fp && cache.Cmd == cmdKey && cache.Where == l.Where && start.Sub(cache.Time) < reuseFor && len(cache.Sec) >= stats.MinRuns {
@@ -486,7 +486,10 @@ func (l Lab) Try(t Target, v Variant) (Result, error) {
 		res.Decision = decide(plan, base, vs)
 	}
 	res.BaseSec, res.VariantSec = base, vs
-	l.saveBaseline(t.Name, baselineCache{Fingerprint: fp, Cmd: cmdKey, Where: l.Where, Time: l.Now().UTC(), Sec: base, OutputSHA: baseOut})
+	if res.BaselineReuse == 0 {
+		timedAt = l.Now().UTC()
+	}
+	l.saveBaseline(t.Name, baselineCache{Fingerprint: fp, Cmd: cmdKey, Where: l.Where, Time: timedAt, Sec: base, OutputSHA: baseOut})
 	return l.record(t, res, start)
 }
 

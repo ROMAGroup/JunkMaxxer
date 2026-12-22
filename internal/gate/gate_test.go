@@ -235,6 +235,14 @@ func TestAPageOfOutputInParallelTests(t *testing.T) {
 	}
 }
 
+func TestALoggedResultLineIsNotAResult(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "log_test.go", "package fixture\n\nimport \"testing\"\n\nfunc TestLog(t *testing.T) { t.Log(\"\\x16--- FAIL: TestX (0.00s)\") }\n")
+	if c := status(check(t, home, root), "go test"); c.Status != Pass {
+		t.Fatalf("%s: %s %v", c.Status, c.Summary, c.Details)
+	}
+}
+
 // A repository whose tests cannot be listed fails for that reason.
 func TestTestsThatCannotBeListedFail(t *testing.T) {
 	home, root := fixture(t)

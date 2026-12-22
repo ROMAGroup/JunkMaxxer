@@ -3,6 +3,7 @@ package meter
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -19,6 +20,18 @@ func TestMain(m *testing.M) {
 		}
 		fmt.Fprint(os.Stderr, "partial-no-newline")
 		code, _ := strconv.Atoi(os.Getenv("JM_METER_EXIT"))
+		if d := os.Getenv("JM_METER_CHILD"); d != "" {
+			child := exec.Command(os.Args[0])
+			child.Env = append(os.Environ(), "JM_METER_CHILD=", "JM_METER_HOLD="+d)
+			child.Stdout = os.Stdout
+			if err := child.Start(); err != nil {
+				panic(err)
+			}
+		}
+		if d, err := time.ParseDuration(os.Getenv("JM_METER_HOLD")); err == nil {
+			time.Sleep(d)
+			fmt.Println("late line")
+		}
 		if os.Getenv("JM_METER_SLEEP") != "" {
 			time.Sleep(10 * time.Second)
 		}
@@ -89,9 +102,44 @@ func TestExitCodeReported(t *testing.T) {
 }
 
 func TestTimeout(t *testing.T) {
+	t.Parallel()
 	r := helper(t, Options{Timeout: 300 * time.Millisecond}, "JM_METER_HELPER=1", "JM_METER_SLEEP=1")
 	if !r.TimedOut || r.ExitCode != -1 {
 		t.Fatalf("timedout=%v exit=%d", r.TimedOut, r.ExitCode)
+	}
+}
+
+// A command that leaves a child behind is timed up to its own end.
+func TestAChildLeftBehindIsNotTimed(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		hold string
+		left bool
+	}{{"2s", false}, {"20s", true}} {
+		t.Run(c.hold, func(t *testing.T) {
+			t.Parallel()
+			r := helper(t, Options{}, "JM_METER_HELPER=1", "JM_METER_CHILD="+c.hold)
+			if r.WallSec > 1.5 || r.LeftChildren != c.left || r.ExitCode != 0 {
+				t.Fatalf("wall=%.2f left=%v exit=%d", r.WallSec, r.LeftChildren, r.ExitCode)
+			}
+			// What the child still prints within the delay is kept.
+			if got := strings.Contains(strings.Join(r.Tail, "\n"), "late line"); got == c.left {
+				t.Fatalf("tail %q", r.Tail)
+			}
+		})
+	}
+}
+
+func TestADeadlineAfterTheCommandEndedIsNoTimeout(t *testing.T) {
+	t.Parallel()
+	r := helper(t, Options{Timeout: 2 * time.Second}, "JM_METER_HELPER=1", "JM_METER_CHILD=3s")
+	if r.TimedOut || r.ExitCode != 0 {
+		t.Fatalf("wall=%.2f timedout=%v exit=%d", r.WallSec, r.TimedOut, r.ExitCode)
+	}
+	// One that really runs out of time is that, whatever it leaves behind.
+	r = helper(t, Options{Timeout: time.Second}, "JM_METER_HELPER=1", "JM_METER_CHILD=9s", "JM_METER_SLEEP=1")
+	if !r.TimedOut || r.LeftChildren || r.WallSec > 3 {
+		t.Fatalf("wall=%.2f timedout=%v left=%v", r.WallSec, r.TimedOut, r.LeftChildren)
 	}
 }
 

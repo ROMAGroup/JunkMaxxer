@@ -56,6 +56,10 @@ type Result struct {
 	Tail         []string  `json:"tail"`
 }
 
+// leftDelay is how long a child that a command left behind may keep the output open before Run
+// stops reading it.
+const leftDelay = 5 * time.Second
+
 // Run executes argv and measures it. A non-zero exit is reported in Result, not as an error; the
 // error is for failures to start or to write the log.
 func Run(argv []string, opt Options) (Result, error) {
@@ -90,18 +94,39 @@ func Run(argv []string, opt Options) (Result, error) {
 	cmd.Dir = opt.Dir
 	cmd.Env = append(os.Environ(), opt.Env...)
 	cmd.Stdin = nil
-	cmd.WaitDelay = 5 * time.Second
 	sink := &sink{file: f, left: opt.LogCap, tail: newTail(opt.TailLines), echo: opt.Echo}
-	cmd.Stdout = sink
-	cmd.Stderr = sink
+	// A pipe of our own, not one that exec copies: Wait then returns when the command exits, not
+	// when the last child it left behind lets go of the output, and the wall time is the command's.
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		return Result{}, err
+	}
+	cmd.Stdout, cmd.Stderr = pw, pw
 
 	dir := opt.Dir
 	if dir == "" {
 		dir, _ = os.Getwd()
 	}
 	res := Result{Argv: argv, Dir: dir, LogPath: opt.LogPath, Start: time.Now()}
-	runErr := cmd.Run()
+	runErr := cmd.Start()
+	pw.Close()
+	copied := make(chan struct{})
+	go func() {
+		io.Copy(sink, pr)
+		close(copied)
+	}()
+	if runErr == nil {
+		runErr = cmd.Wait()
+	}
 	res.WallSec = time.Since(res.Start).Seconds()
+	timedOut := ctx.Err() == context.DeadlineExceeded // later, the command had already ended
+	select {
+	case <-copied:
+	case <-time.After(leftDelay):
+		res.LeftChildren = !timedOut
+	}
+	pr.Close()
+	<-copied
 	if cmd.ProcessState != nil {
 		res.UserSec = cmd.ProcessState.UserTime().Seconds()
 		res.SysSec = cmd.ProcessState.SystemTime().Seconds()
@@ -114,14 +139,10 @@ func Run(argv []string, opt Options) (Result, error) {
 	res.Tail = sink.tail.lines()
 	var exitErr *exec.ExitError
 	switch {
-	case ctx.Err() == context.DeadlineExceeded:
+	case timedOut:
 		res.TimedOut, res.ExitCode = true, -1
 	case errors.As(runErr, &exitErr):
 		// non-zero exit: reported in ExitCode
-	case errors.Is(runErr, exec.ErrWaitDelay) && cmd.ProcessState != nil:
-		// The command exited, but a child it left behind (a daemon, a watcher) kept the output
-		// pipe open past WaitDelay. The measurement of the command itself is still valid.
-		res.LeftChildren = true
 	case runErr != nil:
 		return res, runErr
 	}
@@ -172,8 +193,7 @@ type sink struct {
 	err       error
 }
 
-// Write is called by at most one goroutine at a time: exec serializes writes when Stdout and
-// Stderr are the same comparable writer.
+// Write is called by one goroutine: Stdout and Stderr share one pipe.
 func (s *sink) Write(p []byte) (int, error) {
 	s.tail.write(p)
 	if s.echo != nil {

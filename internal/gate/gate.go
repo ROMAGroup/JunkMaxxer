@@ -698,8 +698,8 @@ func isTest(fn *ast.FuncDecl, prefix, arg string) bool {
 
 // lostResult is a result that `go test -json` passes on as output, which it does when the test last
 // printed a full 4096 bytes without ending the line. The line names its test; the event may name
-// another one that runs at the same time.
-var lostResult = regexp.MustCompile(`\x16--- (PASS|FAIL|SKIP): (\S+) \(`)
+// another one that runs at the same time. A line that a test logs starts with spaces and is none.
+var lostResult = regexp.MustCompile(`^(?:[^ ].*)?\x16--- (PASS|FAIL|SKIP): (\S+) \(`)
 
 // checkTests runs the Go tests uncached, reads the results from the JSON event stream, and holds
 // them to the tests the files declare. A program that ends itself with status 0 (from an init
