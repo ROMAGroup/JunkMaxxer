@@ -2,6 +2,7 @@ package gate
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -188,22 +189,151 @@ func TestEveryDeclaredTestMustReport(t *testing.T) {
 	})
 	t.Run("a test in the _test package too", func(t *testing.T) {
 		home, root := fixture(t)
-		t.Setenv("GOFLAGS", "-run=TestAdd$")
-		write(t, root, "ext_test.go", "package fixture_test\n\nimport \"testing\"\n\nfunc TestOutside(t *testing.T) {}\n")
+		write(t, root, "ext_test.go", "package fixture_test\n\nimport (\n\t\"syscall\"\n\t\"testing\"\n)\n\nfunc TestFirst(t *testing.T) { syscall.Exit(0) }\n\nfunc TestOutside(t *testing.T) {}\n")
 		c := status(check(t, home, root), "go test")
-		if got := strings.Join(c.Details, "\n"); c.Status != Fail || got != "fixture TestOutside: gave no result" {
+		if got := strings.Join(c.Details, "\n"); c.Status != Fail || !strings.Contains(got, "fixture TestOutside: gave no result") {
 			t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
 		}
 	})
-	t.Run("the settings of the go command leave tests out", func(t *testing.T) {
+	t.Run("one package ends early and another passes", func(t *testing.T) {
 		home, root := fixture(t)
-		t.Setenv("GOFLAGS", "-run=TestAdd$")
-		write(t, root, "add_test.go", three)
+		write(t, root, "sub/sub.go", "package sub\n\nimport \"os\"\n\nfunc init() { os.Exit(0) }\n")
+		write(t, root, "sub/sub_test.go", "package sub\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) { t.Fatal(\"never reached\") }\n")
 		c := status(check(t, home, root), "go test")
-		if got := strings.Join(c.Details, "\n"); c.Status != Fail || got != "fixture TestLater: gave no result" {
+		if got := strings.Join(c.Details, "\n"); c.Status != Fail || got != "fixture/sub TestSub: gave no result" {
 			t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
 		}
 	})
+}
+
+// GOFLAGS, from the environment or from `go env -w`, can leave out a test, or a subtest that no
+// list of tests names, or compile another file in place of a sealed one. The gate drops those.
+func TestGoSettingsCannotChooseWhatRuns(t *testing.T) {
+	const sub = "package fixture\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) {\n\tt.Run(\"two\", func(t *testing.T) {\n\t\tif Add(2, 2) != 4 {\n\t\t\tt.Fatal(\"wrong\")\n\t\t}\n\t})\n}\n"
+	broken := func(t *testing.T) (home, root string) {
+		home, root = fixture(t)
+		write(t, root, "add_test.go", sub)
+		write(t, root, "add.go", "package fixture\n\nfunc Add(a, b int) int { return a - b }\n")
+		return home, root
+	}
+	want := func(t *testing.T, home, root string) {
+		t.Helper()
+		c := status(check(t, home, root), "go test")
+		if got := strings.Join(c.Details, "\n"); c.Status != Fail || !strings.Contains(got, "fixture TestAdd/two") {
+			t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
+		}
+	}
+	t.Run("skip in the environment", func(t *testing.T) {
+		home, root := broken(t)
+		t.Setenv("GOFLAGS", "-p=1 -skip=./.")
+		want(t, home, root)
+	})
+	t.Run("skip saved with go env -w", func(t *testing.T) {
+		home, root := broken(t)
+		saved := filepath.Join(t.TempDir(), "env")
+		if err := os.WriteFile(saved, []byte("GOFLAGS=-skip=./.\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GOFLAGS", "")
+		t.Setenv("GOENV", saved)
+		want(t, home, root)
+	})
+	t.Run("another file in place of a sealed one", func(t *testing.T) {
+		home, root := broken(t)
+		other := t.TempDir()
+		write(t, other, "good.go", "package fixture\n\nfunc Add(a, b int) int { return a + b }\n")
+		overlay, err := json.Marshal(map[string]any{"Replace": map[string]string{filepath.Join(root, "add.go"): filepath.Join(other, "good.go")}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		write(t, other, "overlay.json", string(overlay))
+		t.Setenv("GOFLAGS", "-overlay="+filepath.Join(other, "overlay.json"))
+		want(t, home, root)
+	})
+	if got := safeGoFlags("-p=2 -skip=x -run=y --mod=vendor -race -tags=a -pgo=off -exec=/x"); got != "-count=1 -p=2 --mod=vendor -race" {
+		t.Errorf("kept %q", got)
+	}
+}
+
+// link makes a link in the repository, or skips where the system does not allow one.
+func link(t *testing.T, root, rel, to string) {
+	t.Helper()
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(to, p); err != nil {
+		t.Skipf("links are not available here: %v", err)
+	}
+}
+
+// Go reads through links, so the seal does too.
+func TestALinkedModuleFileBreaksTheSeal(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "sub/sub.go", "package sub\n")
+	write(t, root, "sub/sub_test.go", "package sub\n\nimport \"testing\"\n\nfunc TestSub(t *testing.T) { t.Fatal(\"wrong\") }\n")
+	if _, err := Seal(home, root, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, "sub/m.txt", "module sub\n")
+	link(t, root, "sub/go.mod", "m.txt")
+	r := check(t, home, root)
+	if c := status(r, "seal"); r.Verdict != "FAIL" || c.Status != Fail || !strings.Contains(strings.Join(c.Details, "\n"), "added:   sub/go.mod") {
+		t.Fatalf("%s; seal %s: %v", r.Verdict, c.Status, c.Details)
+	}
+}
+
+// A receipt covers whatever the tests compile: a package in a folder `./...` skips, a linked file
+// and a linked folder.
+func TestTheReceiptCoversCodeInHiddenAndLinkedPlaces(t *testing.T) {
+	const impl = "package impl\n\nfunc Add(a, b int) int { return a + b }\n"
+	for _, c := range []struct {
+		name string
+		put  func(t *testing.T, root, outside string) (file string)
+		pkg  string
+	}{
+		{"a proof", func(t *testing.T, root, _ string) string {
+			write(t, root, "impl/impl.go", impl)
+			return filepath.Join(root, "proofs", "Main.lean")
+		}, "fixture/impl"},
+		{"a dot folder", func(t *testing.T, root, _ string) string {
+			write(t, root, ".lake/impl/impl.go", impl)
+			return filepath.Join(root, ".lake", "impl", "impl.go")
+		}, "fixture/.lake/impl"},
+		{"a linked file", func(t *testing.T, root, outside string) string {
+			write(t, outside, "impl.txt", impl)
+			link(t, root, "impl/impl.go", filepath.Join(outside, "impl.txt"))
+			return filepath.Join(outside, "impl.txt")
+		}, "fixture/impl"},
+		{"a linked folder", func(t *testing.T, root, outside string) string {
+			write(t, outside, "deep/impl.go", impl)
+			link(t, outside, "deep/loop", outside)
+			link(t, root, "impl", outside)
+			return filepath.Join(outside, "deep", "impl.go")
+		}, "fixture/impl/deep"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home, root := fixture(t)
+			file := c.put(t, root, t.TempDir())
+			write(t, root, "add.go", "package fixture\n\nimport impl \""+c.pkg+"\"\n\nfunc Add(a, b int) int { return impl.Add(a, b) }\n")
+			r, receipt, err := Run(context.Background(), Options{Home: home, Root: root, LookPath: noLean})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := status(r, "go test"); got.Status != Pass {
+				t.Fatalf("the package should compile: %s %v", got.Summary, got.Details)
+			}
+			if _, err := Verify(home, receipt); err != nil {
+				t.Fatalf("nothing changed: %v", err)
+			}
+			if err := os.WriteFile(file, []byte("package impl\n\nfunc Add(a, b int) int { return 0 }\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Verify(home, receipt); err == nil {
+				t.Fatal("the code changed and the receipt still vouches for it")
+			}
+		})
+	}
 }
 
 // Code that does not compile is a failure whose reason is in the details.

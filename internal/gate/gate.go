@@ -65,8 +65,10 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -92,8 +94,12 @@ var CheckAssets = []string{
 	"DIRECTIVE.md", "internal/directive/**", "internal/gate/**",
 }
 
-// treeGlobs is everything a receipt vouches for.
-var treeGlobs = []string{"**/*.go", "**/go.mod", "**/go.work", "proofs/*.lean", "proofs/**/*.lean", "proofs/lakefile.toml", "proofs/lean-toolchain", "proofs/vectors.jsonl"}
+// goGlobs and proofGlobs are everything a receipt vouches for. The Go code is looked for in every
+// folder: `./...` stays out of .git and .lake, but a package there compiles when one imports it.
+var (
+	goGlobs    = []string{"**/*.go", "**/go.mod", "**/go.work"}
+	proofGlobs = []string{"proofs/*.lean", "proofs/**/*.lean", "proofs/lakefile.toml", "proofs/lean-toolchain", "proofs/vectors.jsonl"}
+)
 
 // ignoreDirs hold nothing the checks run. A folder that `go test ./...` enters must never be here,
 // whatever its name (bin, dist and node_modules are ordinary packages to Go): the seal and the
@@ -200,7 +206,7 @@ func Seal(home, root string, now time.Time) (int, error) {
 	if store.Overlaps(home, root) {
 		return 0, errors.New("the repository overlaps JM_HOME; the seal must live outside what it seals")
 	}
-	m, err := seal.Build(root, CheckAssets, ignoreDirs)
+	m, err := manifest(root, CheckAssets, ignoreDirs)
 	if err != nil {
 		return 0, err
 	}
@@ -226,9 +232,82 @@ func Seal(home, root string, now time.Time) (int, error) {
 	return len(m), store.WriteFileAtomic(filepath.Join(d, "seal.json"), b, 0o600)
 }
 
+// manifest is seal.Build that also follows links. Go reads a linked file, and compiles a linked
+// folder when it is imported, so leaving links out would hide them. A linked file counts under its
+// own name with the content it leads to. A linked folder inside root is covered already where it
+// really is; one outside root is walked, and its files count under the link's name.
+func manifest(root string, globs, ignore []string) (seal.Manifest, error) {
+	m, err := seal.Build(root, globs, ignore)
+	if err != nil {
+		return m, err
+	}
+	home, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return m, err
+	}
+	seen := map[string]bool{home: true}
+	// walk looks at dir, whose files are named under as. In root itself only links are left to add.
+	var walk func(dir, as string) error
+	walk = func(dir, as string) error {
+		return filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				if p != dir && slices.Contains(ignore, d.Name()) {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			// A Windows junction is not a symlink to Go, only something irregular.
+			link := d.Type()&(fs.ModeSymlink|fs.ModeIrregular) != 0
+			if !link && (as == "" || !d.Type().IsRegular()) {
+				return nil
+			}
+			rel, err := filepath.Rel(dir, p)
+			if err != nil {
+				return err
+			}
+			rel = path.Join(as, filepath.ToSlash(rel))
+			to, err := filepath.EvalSymlinks(p)
+			if err != nil {
+				return nil // a link to nothing: Go cannot read it either
+			}
+			info, err := os.Stat(to)
+			switch {
+			case err != nil:
+				return err
+			case info.Mode().IsRegular() && seal.Matches(globs, rel):
+				b, err := os.ReadFile(to)
+				if err != nil {
+					return err
+				}
+				h := sha256.Sum256(b)
+				m[rel] = hex.EncodeToString(h[:])
+			case info.IsDir() && !seen[to] && !strings.HasPrefix(to, home+string(filepath.Separator)):
+				seen[to] = true
+				return walk(to, rel)
+			}
+			return nil
+		})
+	}
+	return m, walk(root, "")
+}
+
+// treeManifest is what a receipt vouches for.
+func treeManifest(root string) (seal.Manifest, error) {
+	m, err := manifest(root, goGlobs, nil)
+	if err != nil {
+		return m, err
+	}
+	proofs, err := manifest(root, proofGlobs, ignoreDirs)
+	maps.Copy(m, proofs)
+	return m, err
+}
+
 func checkSeal(home, root string, key []byte) (Check, seal.Manifest, bool) {
 	c := Check{Name: "seal"}
-	cur, err := seal.Build(root, CheckAssets, ignoreDirs)
+	cur, err := manifest(root, CheckAssets, ignoreDirs)
 	if err != nil {
 		c.Status, c.Summary = Fail, err.Error()
 		return c, cur, false
@@ -423,11 +502,38 @@ func skipSites(root string) []string {
 func run(ctx context.Context, dir string, argv ...string) (out []byte, err error) {
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
+	if argv[0] == "go" {
+		cmd.Env = append(os.Environ(), "GOFLAGS="+safeGoFlags(goFlags(ctx, dir)))
+	}
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
 	cmd.WaitDelay = 5 * time.Second
 	err = cmd.Run()
 	return buf.Bytes(), err
+}
+
+// goFlags is what GOFLAGS comes to for the go command here: the environment, else `go env -w`.
+func goFlags(ctx context.Context, dir string) string {
+	cmd := exec.CommandContext(ctx, "go", "env", "GOFLAGS")
+	cmd.Dir = dir
+	out, _ := cmd.Output()
+	return strings.TrimSpace(string(out))
+}
+
+// harmlessGoFlag matches the settings that change how fast or where go works, not what it tests:
+// `jm exec` itself caps the job count with -p. Any other one could leave tests or subtests out
+// (-skip, -run, -short, -tags) or run something else in their place (-overlay, -exec, -modfile).
+var harmlessGoFlag = regexp.MustCompile(`^--?(p|parallel|mod|modcacherw|buildvcs|race|trimpath)(=[\w.]+)?$`)
+
+// safeGoFlags keeps the harmless settings. It is never empty: go would then read `go env -w`.
+func safeGoFlags(flags string) string {
+	keep := []string{"-count=1"}
+	for _, f := range strings.Fields(flags) {
+		if harmlessGoFlag.MatchString(f) {
+			keep = append(keep, f)
+		}
+	}
+	return strings.Join(keep, " ")
 }
 
 // where is the place the repository's code is executed: directly, or through the sandbox.
@@ -943,7 +1049,7 @@ func Run(ctx context.Context, opt Options) (Receipt, string, error) {
 
 	sealCheck, assets, sealed := checkSeal(opt.Home, root, key)
 	rec.Sealed, rec.Assets = sealed && sealCheck.Status == Pass, assets.Digest()
-	tree, err := seal.Build(root, treeGlobs, ignoreDirs)
+	tree, err := treeManifest(root)
 	if err != nil {
 		return rec, "", err
 	}
@@ -1039,7 +1145,7 @@ func Verify(home, path string) (Receipt, error) {
 	if err != nil || !hmac.Equal([]byte(want), []byte(r.MAC)) {
 		return r, errors.New("the receipt's signature is wrong: it was edited, or was not written by this JM_HOME")
 	}
-	tree, err := seal.Build(r.Root, treeGlobs, ignoreDirs)
+	tree, err := treeManifest(r.Root)
 	if err != nil {
 		return r, err
 	}
