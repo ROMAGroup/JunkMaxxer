@@ -381,6 +381,8 @@ Known gaps, stated in `JUDGE.md`: container mode has run only in CI, never on th
 |---|---|---|
 | Edit, skip, delete or add tests; add a `TestMain` that exits | the seal: any change to `*_test.go` fails | needs the operator to have sealed; unsealed runs say so and cannot be `PASS` |
 | Break the code but claim it passes | tests are run here, uncached, and counted from the JSON event stream | — |
+| Have the code end the test program early with status 0 (`go test` calls that a pass), or leave tests out through `GOFLAGS` | every test the files declare, read with `go list` and Go's parser, must report how it ended, and so must every package | code under test runs in the same process as the tests, so code written to print Go's own result lines could still fake them |
+| Hide code or tests in a folder called `bin`, `dist` or `node_modules`, or take a package out of the run with its own `go.mod` or a `go.work` | the seal and the receipt cover every folder Go enters, and every `go.mod` and `go.work` | - |
 | `sorry`, `admit`, `axiom`, `native_decide`, `unsafe`, `set_option`, macros that redefine keywords | proof-source scan with comments and strings stripped | a text scan; the kernel audit is the backstop |
 | A hidden `sorry`, or a theorem quietly deleted | kernel audit: every theorem in `gate.RequiredTheorems` must be reported, resting only on `propext`, `Classical.choice`, `Quot.sound` | needs Lean installed |
 | Weaken a theorem's statement, or change the audit list | both live in sealed files | a reviewer still has to read a re-seal |

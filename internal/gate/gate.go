@@ -16,7 +16,8 @@
 //   - Conformance. Lean regenerates the test vectors and they must equal the committed ones that
 //     the Go tests run against, so a proof about one function cannot vouch for a different one.
 //   - Fresh runs. Tests run with caching off, and the result is read from the tool's structured
-//     output, not from an exit code alone.
+//     output, not from an exit code alone. Every test the files declare must report how it ended:
+//     a program that quits early with status 0 is a pass to `go test`.
 //   - Receipt. The verdict is signed with the key in JM_HOME together with a hash of the tree it
 //     was computed for. "The checks passed" is then a file anyone can verify, not a sentence.
 //
@@ -59,6 +60,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"io"
 	"io/fs"
 	"os"
@@ -70,6 +74,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"junkmaxxer/internal/sandbox"
 	"junkmaxxer/internal/seal"
@@ -79,7 +85,7 @@ import (
 // CheckAssets are the files that do the checking. Changing any of them changes what "pass" means,
 // so they are what the seal covers.
 var CheckAssets = []string{
-	"**/*_test.go", "go.mod",
+	"**/*_test.go", "**/go.mod", "**/go.work",
 	"proofs/*.lean", "proofs/**/*.lean", "proofs/lakefile.toml", "proofs/lean-toolchain",
 	"proofs/vectors.jsonl", "proofs/vectors.source",
 	".github/workflows/**",
@@ -87,9 +93,12 @@ var CheckAssets = []string{
 }
 
 // treeGlobs is everything a receipt vouches for.
-var treeGlobs = []string{"**/*.go", "go.mod", "proofs/*.lean", "proofs/**/*.lean", "proofs/lakefile.toml", "proofs/lean-toolchain", "proofs/vectors.jsonl"}
+var treeGlobs = []string{"**/*.go", "**/go.mod", "**/go.work", "proofs/*.lean", "proofs/**/*.lean", "proofs/lakefile.toml", "proofs/lean-toolchain", "proofs/vectors.jsonl"}
 
-var ignoreDirs = []string{".git", ".lake", "node_modules", "bin", "dist"}
+// ignoreDirs hold nothing the checks run. A folder that `go test ./...` enters must never be here,
+// whatever its name (bin, dist and node_modules are ordinary packages to Go): the seal and the
+// receipt would then be silent about code and tests that decide the verdict.
+var ignoreDirs = []string{".git", ".lake"}
 
 // RequiredTheorems must each be proved, and reported by the kernel as resting only on standard
 // axioms. Removing a theorem from the proofs therefore fails the check; removing it from this
@@ -504,10 +513,112 @@ func checkVet(ctx context.Context, w where, root string) Check {
 	return c
 }
 
-// checkTests runs the Go tests uncached and counts results from the JSON event stream.
+// goPackage is one package of `go list ./...` and the tests its files declare.
+type goPackage struct {
+	path  string
+	tests []string
+}
+
+// listTests asks Go which packages and test files `go test ./...` covers on this system, and reads
+// the names of the tests from those files. Nothing of the repository is executed for it, so it is
+// the independent count that the results of the run are held to.
+func listTests(ctx context.Context, w where, root string) (pkgs []goPackage, out []byte, err error) {
+	const mark = "jm-package\t"
+	format := mark + `{{.ImportPath}}{{"\t"}}{{.Dir}}{{range .TestGoFiles}}{{"\t"}}{{.}}{{end}}{{range .XTestGoFiles}}{{"\t"}}{{.}}{{end}}`
+	if out, err = w.run(ctx, root, readOnly(root), "go", "list", "-f", format, "./..."); err != nil {
+		return nil, out, err
+	}
+	for _, line := range strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n") {
+		rest, ok := strings.CutPrefix(line, mark)
+		if !ok {
+			continue
+		}
+		f := strings.Split(rest, "\t")
+		if len(f) < 2 {
+			return nil, []byte(line), errors.New("go list gave a line without a folder")
+		}
+		pkg, dir := goPackage{path: f[0]}, f[1]
+		if w.contained() {
+			dir = fromBox(root, dir)
+		}
+		for _, name := range f[2:] {
+			names, err := testsIn(filepath.Join(filepath.FromSlash(dir), name))
+			if err != nil {
+				return nil, []byte(err.Error()), err
+			}
+			pkg.tests = append(pkg.tests, names...)
+		}
+		pkgs = append(pkgs, pkg)
+	}
+	return pkgs, nil, nil
+}
+
+// fromBox turns a folder as the container names it (/jm/m0/sub) into the same folder under root.
+func fromBox(root, dir string) string {
+	if rest, ok := strings.CutPrefix(dir+"/", sandbox.FirstMount+"/"); ok {
+		return filepath.Join(root, filepath.FromSlash(rest))
+	}
+	return dir
+}
+
+// testsIn names the tests and fuzz tests one file declares, by the rule `go test` itself uses.
+// TestMain is not a test, and a benchmark does not run unless asked for.
+func testsIn(file string) ([]string, error) {
+	f, err := parser.ParseFile(token.NewFileSet(), file, nil, parser.SkipObjectResolution)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, d := range f.Decls {
+		fn, ok := d.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil {
+			continue
+		}
+		if isTest(fn, "Test", "T") || isTest(fn, "Fuzz", "F") {
+			out = append(out, fn.Name.Name)
+		}
+	}
+	return out, nil
+}
+
+func isTest(fn *ast.FuncDecl, prefix, arg string) bool {
+	rest, ok := strings.CutPrefix(fn.Name.Name, prefix)
+	if r, _ := utf8.DecodeRuneInString(rest); !ok || rest != "" && unicode.IsLower(r) {
+		return false
+	}
+	p := fn.Type.Params.List
+	if len(p) != 1 || len(p[0].Names) > 1 {
+		return false
+	}
+	ptr, ok := p[0].Type.(*ast.StarExpr)
+	if !ok {
+		return false
+	}
+	switch x := ptr.X.(type) {
+	case *ast.Ident:
+		return x.Name == arg
+	case *ast.SelectorExpr:
+		return x.Sel.Name == arg
+	}
+	return false
+}
+
+// checkTests runs the Go tests uncached, reads the results from the JSON event stream, and holds
+// them to the tests the files declare. A program that ends itself with status 0 (from an init
+// function, or part-way through a test) is a pass to `go test`, so a passing exit code and passing
+// package lines say nothing about whether the tests ran.
 func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 	c := Check{Name: "go test"}
-	out, err := w.run(ctx, root, readOnly(root), "go", "test", "-count=1", "-json", "./...")
+	want, out, err := listTests(ctx, w, root)
+	if why := w.notRun(err, "go"); why != "" {
+		c.Status, c.Summary, c.Details = Unchecked, why, lastLines(out, 5)
+		return c
+	}
+	if err != nil {
+		c.Status, c.Summary, c.Details = Fail, "the packages and their tests cannot be listed", lastLines(out, 15)
+		return c
+	}
+	out, err = w.run(ctx, root, readOnly(root), "go", "test", "-count=1", "-json", "./...")
 	if why := w.notRun(err, "go"); why != "" {
 		c.Status, c.Summary, c.Details = Unchecked, why, lastLines(out, 5)
 		return c
@@ -515,6 +626,7 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 	var passed, failed, skipped int
 	var failures, tail []string
 	pkgs := map[string]string{}
+	ended := map[string]bool{} // package and test, for every test that reported how it ended
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
 	for sc.Scan() {
@@ -525,7 +637,12 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 			tail = append(tail, sc.Text()) // build errors are plain text
 			continue
 		}
+		if ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip" {
+			ended[ev.Package+" "+ev.Test] = true
+		}
 		switch {
+		case ev.Action == "build-output":
+			tail = append(tail, strings.TrimRight(ev.Output, "\n"))
 		case ev.Test == "" && (ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip"):
 			pkgs[ev.Package] = ev.Action
 		case ev.Test != "" && ev.Action == "pass":
@@ -544,6 +661,17 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		}
 	}
 	sort.Strings(failedPkgs)
+	var silent []string
+	for _, p := range want {
+		if !ended[p.path+" "] {
+			silent = append(silent, p.path+": the test program ended before it was done")
+		}
+		for _, t := range p.tests {
+			if !ended[p.path+" "+t] {
+				silent = append(silent, p.path+" "+t+": gave no result")
+			}
+		}
+	}
 	switch {
 	case err != nil || failed > 0 || len(failedPkgs) > 0:
 		c.Status = Fail
@@ -552,6 +680,10 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		for _, p := range failedPkgs {
 			c.Details = append(c.Details, "package failed: "+p)
 		}
+	case len(silent) > 0:
+		c.Status = Fail
+		c.Summary = fmt.Sprintf("Go reported a pass, but %d test(s) or package(s) never gave a result", len(silent))
+		c.Details = silent[:min(len(silent), 20)]
 	case passed == 0:
 		c.Status, c.Summary = Fail, "no test ran: an empty test run proves nothing"
 	default:

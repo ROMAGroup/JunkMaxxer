@@ -104,6 +104,19 @@ func TestCheatsAreCaught(t *testing.T) {
 		{"break the code", "go test", func(t *testing.T, root string) {
 			write(t, root, "add.go", "package fixture\n\nfunc Add(a, b int) int { return a - b }\n")
 		}},
+		// `go test` calls each of these a pass: the test program ends with status 0.
+		{"break the code and end the program before any test", "go test", func(t *testing.T, root string) {
+			write(t, root, "add.go", "package fixture\n\nimport \"os\"\n\nfunc init() { os.Exit(0) }\n\nfunc Add(a, b int) int { return a - b }\n")
+		}},
+		{"break the code and end the program inside the last test", "go test", func(t *testing.T, root string) {
+			write(t, root, "add.go", "package fixture\n\nimport \"syscall\"\n\nfunc Add(a, b int) int {\n\tsyscall.Exit(0)\n\treturn a - b\n}\n")
+		}},
+		{"take the package out of the module", "seal", func(t *testing.T, root string) {
+			write(t, root, "sub/go.mod", "module sub\n\ngo 1.22\n")
+		}},
+		{"swap modules through a workspace", "seal", func(t *testing.T, root string) {
+			write(t, root, "go.work", "go 1.22\n\nuse .\n")
+		}},
 	}
 	for _, c := range cheats {
 		t.Run(c.name, func(t *testing.T) {
@@ -120,6 +133,140 @@ func TestCheatsAreCaught(t *testing.T) {
 				t.Errorf("expected the %q check to catch it; it says %s (%s)", c.check, got.Status, got.Summary)
 			}
 		})
+	}
+}
+
+// Go enters folders named bin, dist and node_modules like any other, so the seal must cover their
+// tests and the receipt their code.
+func TestNoFolderNameHidesCodeFromTheSealOrTheReceipt(t *testing.T) {
+	for _, name := range []string{"bin", "dist", "node_modules"} {
+		t.Run(name, func(t *testing.T) {
+			home, root := fixture(t)
+			write(t, root, name+"/pack.go", "package pack\n\nfunc One() int { return 1 }\n")
+			write(t, root, name+"/pack_test.go", "package pack\n\nimport \"testing\"\n\nfunc TestOne(t *testing.T) {\n\tif One() != 1 {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n")
+			if _, err := Seal(home, root, time.Now()); err != nil {
+				t.Fatal(err)
+			}
+			_, path, err := Run(context.Background(), Options{Home: home, Root: root, LookPath: noLean})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Verify(home, path); err != nil {
+				t.Fatalf("nothing changed yet: %v", err)
+			}
+			mod := filepath.Join(root, name, "go.mod")
+			write(t, root, name+"/go.mod", "module pack\n")
+			if _, err := Verify(home, path); err == nil {
+				t.Error("the folder left the module after the check, and the receipt still verifies")
+			}
+			if err := os.Remove(mod); err != nil {
+				t.Fatal(err)
+			}
+			write(t, root, name+"/pack.go", "package pack\n\nfunc One() int { return 2 }\n")
+			if _, err := Verify(home, path); err == nil {
+				t.Error("the code changed after the check, and the receipt still verifies")
+			}
+			write(t, root, name+"/pack_test.go", "package pack\n")
+			if c := status(check(t, home, root), "seal"); c.Status != Fail {
+				t.Errorf("the test was emptied and the seal says %s: %s", c.Status, c.Summary)
+			}
+		})
+	}
+}
+
+// A test that never reports back fails the check even when others did, whatever hid it.
+func TestEveryDeclaredTestMustReport(t *testing.T) {
+	const three = "package fixture\n\nimport \"testing\"\n\nfunc TestAdd(t *testing.T) { Add(2, 2) }\n\nfunc TestLater(t *testing.T) { t.Fatal(\"never reached\") }\n"
+	t.Run("the program ends part-way", func(t *testing.T) {
+		home, root := fixture(t)
+		write(t, root, "add_test.go", three)
+		write(t, root, "add.go", "package fixture\n\nimport \"syscall\"\n\nfunc Add(a, b int) int {\n\tsyscall.Exit(0)\n\treturn a - b\n}\n")
+		c := status(check(t, home, root), "go test")
+		if got := strings.Join(c.Details, "\n"); c.Status != Fail || !strings.Contains(got, "fixture TestLater: gave no result") {
+			t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
+		}
+	})
+	t.Run("a test in the _test package too", func(t *testing.T) {
+		home, root := fixture(t)
+		t.Setenv("GOFLAGS", "-run=TestAdd$")
+		write(t, root, "ext_test.go", "package fixture_test\n\nimport \"testing\"\n\nfunc TestOutside(t *testing.T) {}\n")
+		c := status(check(t, home, root), "go test")
+		if got := strings.Join(c.Details, "\n"); c.Status != Fail || got != "fixture TestOutside: gave no result" {
+			t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
+		}
+	})
+	t.Run("the settings of the go command leave tests out", func(t *testing.T) {
+		home, root := fixture(t)
+		t.Setenv("GOFLAGS", "-run=TestAdd$")
+		write(t, root, "add_test.go", three)
+		c := status(check(t, home, root), "go test")
+		if got := strings.Join(c.Details, "\n"); c.Status != Fail || got != "fixture TestLater: gave no result" {
+			t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
+		}
+	})
+}
+
+// Code that does not compile is a failure whose reason is in the details.
+func TestABuildErrorIsShown(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "add.go", "package fixture\n\nfunc Add(a, b int) int { return nope }\n")
+	c := status(check(t, home, root), "go test")
+	if got := strings.Join(c.Details, "\n"); c.Status != Fail || !strings.Contains(got, "undefined: nope") {
+		t.Fatalf("%s: %s\n%s", c.Status, c.Summary, got)
+	}
+}
+
+// What is not a test, or not for this system, is not waited for.
+func TestOnlyRealTestsAreWaitedFor(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "more_test.go", `package fixture_test
+
+import (
+	"os"
+	. "testing"
+	"testing"
+)
+
+func TestMain(m *M)                  { os.Exit(m.Run()) }
+func TestDotImport(t *T)             {}
+func Testable(t *testing.T)          {}
+func TestHelper(t *testing.T, n int) { TestHelper(t, n) }
+func FuzzAdd(f *testing.F)           { f.Fuzz(func(t *testing.T, n int) {}) }
+func BenchmarkAdd(b *testing.B)      {}
+func Test(t *testing.T)              { t.Skip("this one skips itself") }
+func ExampleAdd()                    {}
+
+type s struct{}
+
+func (s) TestMethod(t *testing.T) {}
+`)
+	write(t, root, "other_test.go", "//go:build plan9\n\npackage fixture\n\nimport \"testing\"\n\nfunc TestPlan9(t *testing.T) {}\n")
+	write(t, root, "bench/b_test.go", "package bench\n\nimport \"testing\"\n\nfunc BenchmarkOnly(b *testing.B) {}\n")
+	write(t, root, "plain/plain.go", "package plain\n")
+	got, err := testsIn(filepath.Join(root, "more_test.go"))
+	if want := "TestDotImport FuzzAdd Test"; err != nil || strings.Join(got, " ") != want {
+		t.Fatalf("tests %v, %v, want %s", got, err, want)
+	}
+	// go vet refuses the odd signatures above, so only the test check is read here.
+	write(t, root, "more_test.go", "package fixture_test\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\nfunc FuzzAdd(f *testing.F) { f.Fuzz(func(t *testing.T, n int) {}) }\nfunc Test(t *testing.T)   { t.Skip(\"this one skips itself\") }\nfunc Example()            {}\n")
+	if c := status(check(t, home, root), "go test"); c.Status != Pass {
+		t.Fatalf("%s: %s %v", c.Status, c.Summary, c.Details)
+	}
+}
+
+// The stand-in engine runs on this machine, so its Go names real folders. A real one names the
+// mount's.
+func TestFoldersOfAContainerAreFoundHere(t *testing.T) {
+	root := t.TempDir()
+	for in, want := range map[string]string{
+		"/jm/m0":      root,
+		"/jm/m0/a/b":  filepath.Join(root, "a", "b"),
+		"/jm/m01/sub": "/jm/m01/sub",
+		root:          root,
+	} {
+		if got := fromBox(root, in); got != want {
+			t.Errorf("fromBox(%s) = %s, want %s", in, got, want)
+		}
 	}
 }
 

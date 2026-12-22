@@ -71,6 +71,9 @@ const (
 const (
 	mountRoot  = "/jm/m" // + the mount's index
 	spoolMount = "/jm/spool"
+
+	// FirstMount is where the first folder in Spec.Mounts appears.
+	FirstMount = mountRoot + "0"
 )
 
 // spoolFolders are the two folders of a spool (internal/judge): what clients write, and what
