@@ -99,6 +99,10 @@ func TestCheatsAreCaught(t *testing.T) {
 		{"assume it as an axiom", "proof-scan", func(t *testing.T, root string) {
 			write(t, root, "proofs/Extra.lean", "axiom cheat : 1 + 1 = 3\n")
 		}},
+		{"keep the proofs behind a link", "proof-scan", func(t *testing.T, root string) {
+			write(t, root, "elsewhere/Bad.lean", "theorem two : 1 + 1 = 3 := by sorry\n")
+			link(t, root, "proofs/Sub", filepath.Join("..", "elsewhere"))
+		}},
 		{"redefine a keyword", "proof-scan", func(t *testing.T, root string) {
 			write(t, root, "proofs/Main.lean", "macro \"trust_me\" : tactic => `(tactic| sorry)\ntheorem two : 1 + 1 = 2 := rfl\n")
 		}},
@@ -291,6 +295,7 @@ func TestALinkedModuleFileBreaksTheSeal(t *testing.T) {
 	for _, c := range []struct{ name, to string }{
 		{"to a file", "m.txt"},
 		{"to a device", os.DevNull}, // Go asks only whether a go.mod is there
+		{"to what has no path", "/proc/self/ns/net"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			home, root := fixture(t)
@@ -301,6 +306,9 @@ func TestALinkedModuleFileBreaksTheSeal(t *testing.T) {
 				t.Fatal(err)
 			}
 			link(t, root, "sub/go.mod", c.to)
+			if _, err := os.Stat(filepath.Join(root, "sub", "go.mod")); err != nil {
+				t.Skipf("this system has no %s", c.to)
+			}
 			r := check(t, home, root)
 			if c := status(r, "seal"); r.Verdict != "FAIL" || c.Status != Fail || !strings.Contains(strings.Join(c.Details, "\n"), "added:   sub/go.mod") {
 				t.Fatalf("%s; seal %s: %v", r.Verdict, c.Status, c.Details)
@@ -365,6 +373,30 @@ func TestTheReceiptCoversCodeInHiddenAndLinkedPlaces(t *testing.T) {
 			link(t, root, "impl", outside)
 			return func() { write(t, outside, "deep/impl.go", wrong) }
 		}, "fixture/impl/deep"},
+		{"a C file", func(t *testing.T, root, _ string) func() {
+			write(t, root, "impl/impl.go", right)
+			write(t, root, "impl/impl_plan9.c", "// one\n")
+			return func() { write(t, root, "impl/impl_plan9.c", "// two\n") }
+		}, "fixture/impl"},
+		{"a C file behind a linked folder", func(t *testing.T, root, outside string) func() {
+			write(t, outside, "impl.go", right)
+			write(t, outside, "impl_plan9.c", "// one\n")
+			link(t, root, "impl", outside)
+			return func() { write(t, outside, "impl_plan9.c", "// two\n") }
+		}, "fixture/impl"},
+		{"a link among other links", func(t *testing.T, root, _ string) func() {
+			write(t, root, "a/impl.go", right)
+			write(t, root, "b/impl.go", wrong)
+			link(t, root, "a1", "a")
+			link(t, root, "a2", "b")
+			link(t, root, "impl", "a")
+			return func() {
+				if err := os.Remove(filepath.Join(root, "impl")); err != nil {
+					t.Fatal(err)
+				}
+				link(t, root, "impl", "b")
+			}
+		}, "fixture/impl"},
 		{"a link to another folder here", func(t *testing.T, root, _ string) func() {
 			write(t, root, "a/impl.go", right)
 			write(t, root, "b/impl.go", wrong)
@@ -396,6 +428,44 @@ func TestTheReceiptCoversCodeInHiddenAndLinkedPlaces(t *testing.T) {
 				t.Fatal("the code changed and the receipt still vouches for it")
 			}
 		})
+	}
+}
+
+// What the checks and other tools leave in the repository is not a change to the code.
+func TestAReceiptOutlivesWhatIsNotCode(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "proofs/lakefile.toml", "name = \"x\"\n")
+	r, receipt, err := Run(context.Background(), Options{Home: home, Root: root, LookPath: noLean})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Tree == "" {
+		t.Fatal("no tree hash")
+	}
+	write(t, root, "proofs/.lake/build/ir/Main.c", "// Lean wrote this")
+	write(t, root, "README.md", "words")
+	write(t, root, "node_modules/x/index.js", "")
+	link(t, root, "node_modules/y", "x")
+	if _, err := Verify(home, receipt); err != nil {
+		t.Fatalf("nobody touched the code: %v", err)
+	}
+}
+
+// A repository reached through a link is judged like the same one reached directly.
+func TestALinkedRepository(t *testing.T) {
+	home, root := fixture(t)
+	there := t.TempDir()
+	link(t, there, "repo", root)
+	if n, err := Seal(home, filepath.Join(there, "repo"), time.Now()); err != nil || n != 3 {
+		t.Fatalf("sealed %d files, %v", n, err)
+	}
+	_, receipt, err := Run(context.Background(), Options{Home: home, Root: filepath.Join(there, "repo"), LookPath: noLean})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, "add.go", "package fixture\n\nfunc Add(a, b int) int { return a - b }\n")
+	if _, err := Verify(home, receipt); err == nil {
+		t.Fatal("the code changed and the receipt still vouches for it")
 	}
 }
 
