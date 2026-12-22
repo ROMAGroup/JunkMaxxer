@@ -697,8 +697,9 @@ func isTest(fn *ast.FuncDecl, prefix, arg string) bool {
 }
 
 // lostResult is a result that `go test -json` passes on as output, which it does when the test last
-// printed a full 4096 bytes without ending the line.
-var lostResult = regexp.MustCompile(`^\x16--- (PASS|FAIL|SKIP): (\S+) \(`)
+// printed a full 4096 bytes without ending the line. The line names its test; the event may name
+// another one that runs at the same time.
+var lostResult = regexp.MustCompile(`\x16--- (PASS|FAIL|SKIP): (\S+) \(`)
 
 // checkTests runs the Go tests uncached, reads the results from the JSON event stream, and holds
 // them to the tests the files declare. A program that ends itself with status 0 (from an init
@@ -734,8 +735,8 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 			tail = append(tail, sc.Text()) // build errors are plain text
 			continue
 		}
-		if m := lostResult.FindStringSubmatch(ev.Output); m != nil && ev.Action == "output" && m[2] == ev.Test {
-			ev.Action = strings.ToLower(m[1])
+		if m := lostResult.FindStringSubmatch(ev.Output); m != nil {
+			ev.Action, ev.Test = strings.ToLower(m[1]), m[2]
 		}
 		if ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip" {
 			ended[ev.Package+" "+ev.Test] = true

@@ -210,7 +210,8 @@ func TestEveryDeclaredTestMustReport(t *testing.T) {
 func TestAPageOfOutputDoesNotHideAResult(t *testing.T) {
 	for _, c := range []struct{ body, status, want string }{
 		{"", Pass, "2 tests passed"},
-		{"t.Skip()", Pass, "1 skipped themselves"},
+		{"t.SkipNow()", Pass, "1 skipped themselves"},
+		{"os.Stdout.WriteString(\"a\\x1b\")", Pass, "2 tests passed"},
 		{"t.Fail()", Fail, "1 test(s) failed"},
 	} {
 		home, root := fixture(t)
@@ -218,6 +219,19 @@ func TestAPageOfOutputDoesNotHideAResult(t *testing.T) {
 		if got := status(check(t, home, root), "go test"); got.Status != c.status || !strings.Contains(got.Summary, c.want) {
 			t.Errorf("%s: %s: %s %v", c.body, got.Status, got.Summary, got.Details)
 		}
+	}
+}
+
+// With parallel tests, Go files the lost line under whichever test is current.
+func TestAPageOfOutputInParallelTests(t *testing.T) {
+	home, root := fixture(t)
+	src := "package fixture\n\nimport (\n\t\"os\"\n\t\"testing\"\n\t\"time\"\n)\n"
+	for i := range 4 {
+		src += fmt.Sprintf("\nfunc TestPage%d(t *testing.T) {\n\tt.Parallel()\n\ttime.Sleep(%d * time.Millisecond)\n\tos.Stdout.Write(make([]byte, 4096))\n}\n", i, 20+20*i)
+	}
+	write(t, root, "page_test.go", src)
+	if c := status(check(t, home, root), "go test"); c.Status != Pass || !strings.Contains(c.Summary, "5 tests passed") {
+		t.Fatalf("%s: %s %v", c.Status, c.Summary, c.Details)
 	}
 }
 
