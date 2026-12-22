@@ -241,9 +241,9 @@ func runWorkNew(args json.RawMessage) (any, error) {
 	if store.Overlaps(home, work.Root(home)) {
 		return nil, errors.New("JM_WORK overlaps the grading home")
 	}
-	var protect []string
-	if pol, err := policy.Load(home); err == nil {
-		protect = pol.Protect
+	protect, err := policy.ProtectedPaths(home)
+	if err != nil {
+		return nil, err
 	}
 	if err := work.CheckRoot(home, work.Root(home), protect); err != nil {
 		return nil, err

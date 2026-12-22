@@ -92,7 +92,11 @@ func writeReportHTML(home, out, page string) error {
 	if store.Inside(home, abs) && !store.Inside(report.Dir(home), abs) {
 		return fmt.Errorf("%s is inside the JunkMaxxer home; a report may only be written to its report folder or outside the home", abs)
 	}
-	if p, err := policy.Load(home); err == nil && p.Protected(abs) {
+	protect, err := policy.ProtectedPaths(home)
+	if err != nil {
+		return err
+	}
+	if policy.Overlapping(protect, abs) {
 		return fmt.Errorf("%s is a protected path in policy.json", abs)
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {

@@ -222,8 +222,13 @@ func Open(home string) (Sandbox, error) {
 		return Sandbox{}, err
 	}
 	if c.MemoryMB == 0 {
-		if p, err := policy.Load(home); err == nil {
+		p, err := policy.Load(home)
+		switch {
+		case err == nil:
 			c.MemoryMB = p.JobRAMMB()
+		case c.Image != "" && !errors.Is(err, policy.ErrMissing):
+			// A cap may be declared in there. Starting a container without it would be a guess.
+			return Sandbox{}, err
 		}
 	}
 	return Sandbox{Config: c, Home: home}, nil
