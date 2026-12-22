@@ -318,6 +318,8 @@ func TestLinksThatWereSealedPass(t *testing.T) {
 	home, root := fixture(t)
 	write(t, root, "shared/check.txt", "package fixture\n\nimport \"testing\"\n\nfunc TestShared(t *testing.T) {}\n")
 	link(t, root, "shared_test.go", filepath.Join("shared", "check.txt"))
+	link(t, root, "NOTES", filepath.Join("shared", "check.txt"))                     // not a name that is sealed
+	link(t, root, "shared/more_test.go", "..")                                       // a folder, whatever its name
 	link(t, root, ".lake/built_test.go", filepath.Join("..", "shared", "check.txt")) // `./...` stays out
 	if n, err := Seal(home, root, time.Now()); err != nil || n != 4 {
 		t.Fatalf("sealed %d files, %v", n, err)
