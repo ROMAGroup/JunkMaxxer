@@ -82,6 +82,10 @@ func Path(home string) string { return filepath.Join(home, File) }
 func Load(home string) (Policy, error) {
 	b, err := os.ReadFile(Path(home))
 	if errors.Is(err, fs.ErrNotExist) {
+		if _, lerr := os.Lstat(Path(home)); !errors.Is(lerr, fs.ErrNotExist) {
+			// A link whose target is gone: a policy was set up, and can't be read now.
+			return Policy{}, err
+		}
 		return Policy{}, fmt.Errorf("%w at %s; create it with this machine's budgets (jm policy example shows the format)", ErrMissing, Path(home))
 	}
 	if err != nil {
@@ -150,6 +154,17 @@ func Save(home string, p Policy) (backup string, err error) {
 
 // Protected reports whether path is, is inside, or contains a protected entry.
 func (p Policy) Protected(path string) bool { return Overlapping(p.Protect, path) }
+
+// ProtectedPaths returns the protected locations of a home. No policy means none are declared. A
+// policy that exists but cannot be read is an error: it may list folders that must not be touched,
+// so the caller must refuse instead of going on without them.
+func ProtectedPaths(home string) ([]string, error) {
+	p, err := Load(home)
+	if errors.Is(err, ErrMissing) {
+		return nil, nil
+	}
+	return p.Protect, err
+}
 
 // Overlapping reports whether path touches any protected entry. Containment is checked both ways:
 // deleting a parent would also delete a protected child.

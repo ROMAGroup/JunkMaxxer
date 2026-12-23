@@ -162,7 +162,7 @@ func handle(req request, tools []tool) response {
 		}
 		result, err := t.run(p.Arguments)
 		if err != nil {
-			resp.Result = toolResult(err.Error(), true)
+			resp.Result = toolResult(withoutHome(err.Error()), true)
 			return resp
 		}
 		b, err := json.MarshalIndent(result, "", "  ")

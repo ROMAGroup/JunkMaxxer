@@ -628,6 +628,9 @@ func cmdCheck(args []string) error {
 		return nil
 	case "verify":
 		path := fs.Arg(0)
+		if fs.NArg() > 1 {
+			return fmt.Errorf("one receipt at a time: %q was not read (-dir goes before the receipt)", fs.Args()[1:])
+		}
 		if path == "" {
 			if path, err = gate.Latest(home, *dir); err != nil {
 				return err
@@ -637,14 +640,21 @@ func cmdCheck(args []string) error {
 		if err != nil {
 			return err
 		}
-		fmt.Printf("receipt %s is genuine and matches the code on disk: %s (%s)\n", r.ID, r.Verdict, r.Time.Local().Format("2006-01-02 15:04"))
+		// A genuine receipt of some other repository says nothing about this one, so the
+		// repository is always named, and must be the one asked about when -dir names one.
+		asked := false
+		fs.Visit(func(f *flag.Flag) { asked = asked || f.Name == "dir" })
+		if asked && !(store.Inside(*dir, r.Root) && store.Inside(r.Root, *dir)) {
+			return fmt.Errorf("the receipt is genuine, but it is for %s, not for %s", r.Root, *dir)
+		}
+		fmt.Printf("receipt %s for %s is genuine and matches the code on disk: %s (%s)\n", r.ID, r.Root, r.Verdict, r.Time.Local().Format("2006-01-02 15:04"))
 		if r.Verdict != "PASS" {
 			return exitCode(1)
 		}
 		return nil
 	case "":
 	default:
-		return errors.New("usage: jm check [-dir D] [-serial] [-strict] [-json] | jm check seal | jm check verify [receipt] | jm check vectors")
+		return errors.New("usage: jm check [-dir D] [-serial] [-strict] [-json] | jm check seal | jm check verify [-dir D] [receipt] | jm check vectors")
 	}
 	r, path, err := gate.Run(context.Background(), gate.Options{Home: home, Root: *dir, Serial: *serial})
 	if err != nil {

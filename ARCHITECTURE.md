@@ -294,7 +294,7 @@ Cleanup is designed to avoid destroying important machine-purpose work.
 - Work areas under `JM_WORK`/`JM_HOME/work` are **protected by default** (`Disposable: false`).
 - `jm work new` creates an area; pass `-disposable` only when that area is truly throwaway.
 - `jm work keep <name>` / `jm work disposable <name>` explicitly changes state.
-- `jm clean` is a dry run by default. It returns a plan token; actual deletion requires `-confirm <token>` and the plan is rechecked before apply.
+- `jm clean` is a dry run by default. It returns a plan token; actual deletion requires `-confirm <token>` and the plan is rechecked before apply. The token covers each item's path, size and newest change, so work done in an area after the review makes it stale. A folder that can't be read to its end is listed and never removed.
 - Only JunkMaxxer-owned directories (with `meta.json`) are eligible. Unknown paths are skipped.
 - Protected paths (from policy) and paths overlapping `JM_HOME` are never removed.
 - `-scratch` clears scratch for finished task runs only; tasks with `run.lock` are skipped.
@@ -387,7 +387,7 @@ Known gaps, stated in `JUDGE.md`: container mode has run only in CI, never on th
 | A hidden `sorry`, or a theorem quietly deleted | kernel audit: every theorem in `gate.RequiredTheorems` must be reported, resting only on `propext`, `Classical.choice`, `Quot.sound` | needs Lean installed |
 | Weaken a theorem's statement, or change the audit list | both live in sealed files | a reviewer still has to read a re-seal |
 | Prove things about a function the code doesn't use | Lean regenerates the vectors; they must equal the committed file the Go tests run against | a finite grid of inputs |
-| Claim "it passed" | signed receipt bound to a hash of the tree; `jm check verify` | same-user limit, below |
+| Claim "it passed" | signed receipt bound to a hash of the tree; `jm check verify` names the repository it is for, and with `-dir D` refuses a receipt of any other | same-user limit, below |
 
 Verdicts: `PASS`, `FAIL`, or `INCOMPLETE` (nothing failed, but something could not be checked, for example Lean is not installed). `-strict` exits non-zero for anything but `PASS`.
 

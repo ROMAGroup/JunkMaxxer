@@ -314,14 +314,14 @@ type Lab struct {
 	// Done, when set, is called at the end of each experiment or profile, to release whatever
 	// the runner kept open for it (a container session, in container mode).
 	Done func()
+
+	protectErr error // the policy could not be read, so what is protected is not known
 }
 
 // New builds a lab on the real machine.
 func New(home string) Lab {
 	l := Lab{Home: home, Run: RealRunner, Now: time.Now}
-	if p, err := policy.Load(home); err == nil {
-		l.Protect = p.Protect
-	}
+	l.Protect, l.protectErr = policy.ProtectedPaths(home)
 	return l
 }
 
@@ -359,6 +359,9 @@ func (l Lab) Try(t Target, v Variant) (Result, error) {
 		}
 		if st, err := os.Stat(vdir); err != nil || !st.IsDir() {
 			return res, fmt.Errorf("%s is not a folder", vdir)
+		}
+		if l.protectErr != nil {
+			return res, l.protectErr
 		}
 		if err := policy.CheckPlacement(l.Home, l.Protect, vdir); err != nil {
 			return res, err
