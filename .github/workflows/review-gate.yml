@@ -1,0 +1,19 @@
+name: review-gate
+# Copy to .github/workflows/review-gate.yml in every ROMA repo.
+# DevelopmentHandbook standards/review-before-merge.md
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  schedule:
+    - cron: "7,22,37,52 * * * *" # picks up reviews that land in AgentEvals
+  workflow_dispatch:
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+concurrency:
+  group: review-gate-${{ github.event.pull_request.number || 'sweep' }}
+  cancel-in-progress: true
+jobs:
+  gate:
+    uses: ROMAGroup/DevelopmentHandbook/.github/workflows/review-gate.yml@main

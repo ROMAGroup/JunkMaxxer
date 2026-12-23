@@ -50,7 +50,7 @@ func adviseHome(t *testing.T) (home, dir string) {
 	return home, dir
 }
 
-func call(t *testing.T, role Role, tool, args string) (text string, failed bool) {
+func callText(t *testing.T, role Role, tool, args string) (text string, failed bool) {
 	t.Helper()
 	resp := session(t, role, `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"`+tool+`","arguments":`+args+`}}`)[0]
 	if resp["error"] != nil {
@@ -73,7 +73,7 @@ func TestAdviseToolsRespectRoles(t *testing.T) {
 		t.Errorf("operator role missing an advise tool: %v", names)
 	}
 	adviseHome(t)
-	if _, failed := call(t, RoleAgent, "jm_advise_ask", `{"name":"app"}`); !failed {
+	if _, failed := callText(t, RoleAgent, "jm_advise_ask", `{"name":"app"}`); !failed {
 		t.Error("the agent role called jm_advise_ask")
 	}
 }
@@ -87,7 +87,7 @@ func TestAdviseOverMCPGivesContextAndAdviceWithoutPathsOrACall(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	text, failed := call(t, RoleAgent, "jm_advise", `{"name":"app"}`)
+	text, failed := callText(t, RoleAgent, "jm_advise", `{"name":"app"}`)
 	if failed {
 		t.Fatalf("jm_advise failed: %s", text)
 	}
@@ -105,15 +105,15 @@ func TestAdviseOverMCPGivesContextAndAdviceWithoutPathsOrACall(t *testing.T) {
 		t.Error("jm_advise called the model")
 	}
 	// Source is shown only when asked for by name, and never a credentials file.
-	text, _ = call(t, RoleAgent, "jm_advise", `{"name":"app","include":["main.go",".env","../outside"]}`)
+	text, _ = callText(t, RoleAgent, "jm_advise", `{"name":"app","include":["main.go",".env","../outside"]}`)
 	if !strings.Contains(text, "SOURCE-MARK") || strings.Contains(text, "ENV-MARK") || strings.Count(text, "such files are never read")+strings.Count(text, "not a path inside") != 2 {
 		t.Errorf("include: %s", text)
 	}
 	// An unknown target is an error that names no path.
-	if text, failed = call(t, RoleAgent, "jm_advise", `{"name":"nope"}`); !failed || strings.Contains(text, home) {
+	if text, failed = callText(t, RoleAgent, "jm_advise", `{"name":"nope"}`); !failed || strings.Contains(text, home) {
 		t.Errorf("unknown target: failed=%v %s", failed, text)
 	}
-	if text, failed = call(t, RoleAgent, "jm_advise", `{"name":"../x"}`); !failed || strings.Contains(text, home) {
+	if text, failed = callText(t, RoleAgent, "jm_advise", `{"name":"../x"}`); !failed || strings.Contains(text, home) {
 		t.Errorf("bad name: failed=%v %s", failed, text)
 	}
 }
@@ -121,7 +121,7 @@ func TestAdviseOverMCPGivesContextAndAdviceWithoutPathsOrACall(t *testing.T) {
 func TestAdviseAskRunsTheConfiguredAgentAndStoresWhatPasses(t *testing.T) {
 	home, dir := adviseHome(t)
 	// Switched off (the default): no call, and the answer says why.
-	text, failed := call(t, RoleOperator, "jm_advise_ask", `{"name":"app"}`)
+	text, failed := callText(t, RoleOperator, "jm_advise_ask", `{"name":"app"}`)
 	if failed || !strings.Contains(text, "switched off") || strings.Contains(text, "FAKE-AGENT-ITEM") {
 		t.Fatalf("agent off: failed=%v %s", failed, text)
 	}
@@ -134,7 +134,7 @@ func TestAdviseAskRunsTheConfiguredAgentAndStoresWhatPasses(t *testing.T) {
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	text, failed = call(t, RoleOperator, "jm_advise_ask", `{"name":"app"}`)
+	text, failed = callText(t, RoleOperator, "jm_advise_ask", `{"name":"app"}`)
 	if failed {
 		t.Fatalf("jm_advise_ask failed: %s", text)
 	}
@@ -154,7 +154,7 @@ func TestAdviseAskRunsTheConfiguredAgentAndStoresWhatPasses(t *testing.T) {
 		t.Errorf("ledger: %v %s", err, ledger)
 	}
 	// What it stored is what any role now reads, with no further call.
-	text, _ = call(t, RoleAgent, "jm_advise", `{"name":"app"}`)
+	text, _ = callText(t, RoleAgent, "jm_advise", `{"name":"app"}`)
 	if !strings.Contains(text, "FAKE-AGENT-ITEM") {
 		t.Errorf("stored advice is not served: %s", text)
 	}

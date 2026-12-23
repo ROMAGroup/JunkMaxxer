@@ -32,11 +32,11 @@ func repoRoot(t *testing.T) string {
 	return root
 }
 
-// Every entry point an agent or person reads first must quote the directive verbatim, so no doc
-// can drift from it.
+// Every entry document must quote the directive verbatim, so no doc can drift from it. CLAUDE.md
+// and GEMINI.md carry it by importing AGENTS.md: see TestAgentFilesOnlyImportAgents.
 func TestEntryDocsQuoteDirective(t *testing.T) {
 	root := repoRoot(t)
-	for _, name := range []string{"DIRECTIVE.md", "README.md", "AGENTS.md", "CLAUDE.md", "GEMINI.md"} {
+	for _, name := range []string{"DIRECTIVE.md", "README.md", "AGENTS.md"} {
 		b, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
@@ -44,6 +44,25 @@ func TestEntryDocsQuoteDirective(t *testing.T) {
 		}
 		if !strings.Contains(string(b), Text) {
 			t.Errorf("%s does not quote the directive verbatim:\n  %s", name, Text)
+		}
+	}
+}
+
+// CLAUDE.md and GEMINI.md must be exactly the import of AGENTS.md, so every agent loads the same
+// instructions and the directive with them. Any other content could contradict it.
+func TestAgentFilesOnlyImportAgents(t *testing.T) {
+	root := repoRoot(t)
+	for name, want := range map[string]string{
+		"CLAUDE.md": "@AGENTS.md\n",
+		"GEMINI.md": "<!-- Do not edit. All agent instructions live in AGENTS.md. -->\n@./AGENTS.md\n",
+	} {
+		b, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if got := strings.ReplaceAll(string(b), "\r\n", "\n"); got != want {
+			t.Errorf("%s must contain exactly %q, got %q", name, want, got)
 		}
 	}
 }

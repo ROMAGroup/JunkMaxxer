@@ -80,6 +80,8 @@ func Sweep(candidates []int, measure func(jobs int, bestSoFar float64) (wall flo
 			if slower == 2 {
 				return trials, fmt.Sprintf("%d jobs was the second count in a row clearly slower than the best", j), nil
 			}
+		default: // about as fast as the best: the turn is not here yet
+			slower = 0
 		}
 	}
 	return trials, "every candidate up to the limit was tried", nil

@@ -316,7 +316,7 @@ Cleanup is designed to avoid destroying important machine-purpose work.
 - Work areas under `JM_WORK`/`JM_HOME/work` are **protected by default** (`Disposable: false`).
 - `jm work new` creates an area; pass `-disposable` only when that area is truly throwaway.
 - `jm work keep <name>` / `jm work disposable <name>` explicitly changes state.
-- `jm clean` is a dry run by default. It returns a plan token; actual deletion requires `-confirm <token>` and the plan is rechecked before apply.
+- `jm clean` is a dry run by default. It returns a plan token; actual deletion requires `-confirm <token>` and the plan is rechecked before apply. The token covers each item's path, size and newest change, so work done in an area after the review makes it stale. A folder that can't be read to its end is listed and never removed.
 - Only JunkMaxxer-owned directories (with `meta.json`) are eligible. Unknown paths are skipped.
 - Protected paths (from policy) and paths overlapping `JM_HOME` are never removed.
 - `-scratch` clears scratch for finished task runs only; tasks with `run.lock` are skipped.
@@ -409,11 +409,13 @@ Known gaps, stated in `JUDGE.md`: container mode has run only in CI, never on th
 |---|---|---|
 | Edit, skip, delete or add tests; add a `TestMain` that exits | the seal: any change to `*_test.go` fails | needs the operator to have sealed; unsealed runs say so and cannot be `PASS` |
 | Break the code but claim it passes | tests are run here, uncached, and counted from the JSON event stream | — |
+| Have the code end the test program early with status 0 (`go test` calls that a pass), or leave tests out or swap files through `GOFLAGS` (`-skip`, `-overlay`) | every test, fuzz test and checked example the files declare, read with `go list` and Go's parser, must report how it ended, and so must every package; `GOFLAGS` keeps only settings that don't choose what runs, such as `-p` | code under test runs in the same process as the tests, so it can still print Go's own result lines, or add `-test.skip` to the program's arguments to leave out subtests. `CGO_ENABLED`, `GOOS`, `GOARCH`, `GOEXPERIMENT` and `GOWORK` in the environment pick what is built, as for any go command. An honest `TestMain` must call `m.Run`, or its tests count as missing |
+| Hide code or tests in a folder called `bin`, `dist` or `node_modules`, or take a package out of the run with its own `go.mod` or a `go.work` | the seal and the receipt cover every folder Go enters, and every `go.mod` and `go.work`, also when it is a linked file; the receipt also covers Go files in `.lake`, which compile when imported | not hashed: Go code in `.git` or behind a linked folder, C and assembly files, files a `//go:embed` takes in, and code outside the repository that a `go.mod` `replace` or a `go.work` above it points to |
 | `sorry`, `admit`, `axiom`, `native_decide`, `unsafe`, `set_option`, macros that redefine keywords | proof-source scan with comments and strings stripped | a text scan; the kernel audit is the backstop |
 | A hidden `sorry`, or a theorem quietly deleted | kernel audit: every theorem in `gate.RequiredTheorems` must be reported, resting only on `propext`, `Classical.choice`, `Quot.sound` | needs Lean installed |
 | Weaken a theorem's statement, or change the audit list | both live in sealed files | a reviewer still has to read a re-seal |
 | Prove things about a function the code doesn't use | Lean regenerates the vectors; they must equal the committed file the Go tests run against | a finite grid of inputs |
-| Claim "it passed" | signed receipt bound to a hash of the tree; `jm check verify` | same-user limit, below |
+| Claim "it passed" | signed receipt bound to a hash of the tree; `jm check verify` names the repository it is for, and with `-dir D` refuses a receipt of any other | same-user limit, below |
 
 Verdicts: `PASS`, `FAIL`, or `INCOMPLETE` (nothing failed, but something could not be checked, for example Lean is not installed). `-strict` exits non-zero for anything but `PASS`.
 

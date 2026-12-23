@@ -94,7 +94,7 @@ Four ways to reach a model:
 
 ```
 jm agent set -provider subscription      # default: a signed-in agent CLI; usage goes to that plan
-jm agent set -provider api -api-key-env ANTHROPIC_API_KEY -model claude-opus-5-5
+jm agent set -provider api -api-key-env ANTHROPIC_API_KEY -model claude-opus-5-6
 jm agent set -harness codex              # another agent harness: claude, codex, gemini, opencode
 jm agent set -provider http -url http://localhost:11434/v1 -model NAME   # an OpenAI-compatible endpoint
 jm agent test                            # one real call; checks the provider answers in the agreed format

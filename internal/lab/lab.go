@@ -322,14 +322,14 @@ type Lab struct {
 	// Done, when set, is called at the end of each experiment or profile, to release whatever
 	// the runner kept open for it (a container session, in container mode).
 	Done func()
+
+	protectErr error // the policy could not be read, so what is protected is not known
 }
 
 // New builds a lab on the real machine.
 func New(home string) Lab {
 	l := Lab{Home: home, Run: RealRunner, Now: time.Now}
-	if p, err := policy.Load(home); err == nil {
-		l.Protect = p.Protect
-	}
+	l.Protect, l.protectErr = policy.ProtectedPaths(home)
 	return l
 }
 
@@ -367,6 +367,9 @@ func (l Lab) Try(t Target, v Variant) (Result, error) {
 		}
 		if st, err := os.Stat(vdir); err != nil || !st.IsDir() {
 			return res, fmt.Errorf("%s is not a folder", vdir)
+		}
+		if l.protectErr != nil {
+			return res, l.protectErr
 		}
 		if err := policy.CheckPlacement(l.Home, l.Protect, vdir); err != nil {
 			return res, err
@@ -409,7 +412,7 @@ func (l Lab) Try(t Target, v Variant) (Result, error) {
 	}
 	cache := l.loadBaseline(t.Name)
 	var base []float64
-	baseOut := ""
+	baseOut, timedAt := "", cache.Time // reused runs keep their age, so they do expire
 	plan := t.Plan()
 	cmdKey := strings.Join(t.Build, "\x00") + "\x01" + strings.Join(t.Run, "\x00")
 	if cache.Fingerprint == fp && cache.Cmd == cmdKey && cache.Where == l.Where && start.Sub(cache.Time) < reuseFor && len(cache.Sec) >= stats.MinRuns {
@@ -494,7 +497,10 @@ func (l Lab) Try(t Target, v Variant) (Result, error) {
 		res.Decision = decide(plan, base, vs)
 	}
 	res.BaseSec, res.VariantSec = base, vs
-	l.saveBaseline(t.Name, baselineCache{Fingerprint: fp, Cmd: cmdKey, Where: l.Where, Time: l.Now().UTC(), Sec: base, OutputSHA: baseOut})
+	if res.BaselineReuse == 0 {
+		timedAt = l.Now().UTC()
+	}
+	l.saveBaseline(t.Name, baselineCache{Fingerprint: fp, Cmd: cmdKey, Where: l.Where, Time: timedAt, Sec: base, OutputSHA: baseOut})
 	return l.record(t, res, start)
 }
 

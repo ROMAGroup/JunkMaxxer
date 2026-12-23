@@ -131,9 +131,9 @@ func cmdWork(args []string) error {
 		if fs.NArg() != 1 {
 			return errors.New("usage: jm work new [-owner X] [-purpose Y] [-disposable] <name>")
 		}
-		var protect []string
-		if pol, err := policy.Load(home); err == nil {
-			protect = pol.Protect
+		protect, err := policy.ProtectedPaths(home)
+		if err != nil {
+			return err
 		}
 		if err := work.CheckRoot(home, root, protect); err != nil {
 			return err
@@ -328,6 +328,9 @@ func printCleanPlan(root string, p work.Plan) {
 	}
 	for _, s := range p.Protected {
 		fmt.Printf("  protected (skipped): %s\n", s)
+	}
+	for _, s := range p.Unread {
+		fmt.Printf("  not fully readable (skipped): %s\n", s)
 	}
 	verb := "would free"
 	if p.Applied {

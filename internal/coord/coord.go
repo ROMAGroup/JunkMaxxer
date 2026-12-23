@@ -224,8 +224,8 @@ func (b *Board) Send(from, to, topic, body string) (int, error) {
 	if to != "*" && !store.ValidName(to) {
 		return 0, fmt.Errorf("recipient %q is invalid", to)
 	}
-	if len(body) > maxBody {
-		return 0, fmt.Errorf("message body is %d bytes; the limit is %d", len(body), maxBody)
+	if n := len(topic) + len(body); n > maxBody {
+		return 0, fmt.Errorf("the message (topic and body) is %d bytes; the limit is %d", n, maxBody)
 	}
 	unlock, err := b.lock()
 	if err != nil {

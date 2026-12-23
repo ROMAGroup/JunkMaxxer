@@ -49,7 +49,7 @@ a model is given the context pack and writes advice specific to the program. Any
 
 ```
 jm agent set -provider subscription                   # a signed-in Claude Code CLI; usage goes to that plan
-jm agent set -provider api -api-key-env ANTHROPIC_API_KEY -model claude-opus-5-5
+jm agent set -provider api -api-key-env ANTHROPIC_API_KEY -model claude-opus-5-6
 jm agent set -harness codex                           # another agent harness: claude, codex, gemini, opencode
 jm agent set -provider command -command "my-agent --print {prompt}"   # any CLI; without {prompt} the prompt goes to stdin
 jm agent set -provider http -url http://localhost:11434/v1 -model NAME  # an OpenAI-compatible endpoint; -api-key-env if it needs a key

@@ -22,6 +22,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"junkmaxxer/internal/proc"
 )
 
 // DefaultLogCap bounds the log file so runaway output can't fill a small disk.
@@ -90,18 +92,14 @@ func Run(argv []string, opt Options) (Result, error) {
 	cmd.Dir = opt.Dir
 	cmd.Env = append(os.Environ(), opt.Env...)
 	cmd.Stdin = nil
-	cmd.WaitDelay = 5 * time.Second
 	sink := &sink{file: f, left: opt.LogCap, tail: newTail(opt.TailLines), echo: opt.Echo}
-	cmd.Stdout = sink
-	cmd.Stderr = sink
-
 	dir := opt.Dir
 	if dir == "" {
 		dir, _ = os.Getwd()
 	}
-	res := Result{Argv: argv, Dir: dir, LogPath: opt.LogPath, Start: time.Now()}
-	runErr := cmd.Run()
-	res.WallSec = time.Since(res.Start).Seconds()
+	t, runErr := proc.Time(ctx, cmd, sink)
+	res := Result{Argv: argv, Dir: dir, LogPath: opt.LogPath, Start: t.Start, WallSec: t.Wall.Seconds(),
+		LeftChildren: t.LeftChildren}
 	if cmd.ProcessState != nil {
 		res.UserSec = cmd.ProcessState.UserTime().Seconds()
 		res.SysSec = cmd.ProcessState.SystemTime().Seconds()
@@ -114,14 +112,10 @@ func Run(argv []string, opt Options) (Result, error) {
 	res.Tail = sink.tail.lines()
 	var exitErr *exec.ExitError
 	switch {
-	case ctx.Err() == context.DeadlineExceeded:
+	case t.TimedOut:
 		res.TimedOut, res.ExitCode = true, -1
 	case errors.As(runErr, &exitErr):
 		// non-zero exit: reported in ExitCode
-	case errors.Is(runErr, exec.ErrWaitDelay) && cmd.ProcessState != nil:
-		// The command exited, but a child it left behind (a daemon, a watcher) kept the output
-		// pipe open past WaitDelay. The measurement of the command itself is still valid.
-		res.LeftChildren = true
 	case runErr != nil:
 		return res, runErr
 	}
@@ -172,8 +166,7 @@ type sink struct {
 	err       error
 }
 
-// Write is called by at most one goroutine at a time: exec serializes writes when Stdout and
-// Stderr are the same comparable writer.
+// Write is called by one goroutine: Stdout and Stderr share one pipe.
 func (s *sink) Write(p []byte) (int, error) {
 	s.tail.write(p)
 	if s.echo != nil {

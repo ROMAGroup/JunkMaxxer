@@ -279,3 +279,20 @@ jm bench show tests                 # flags labels with <3 runs or >20% spread a
 - **zram/swap tuning** = more headroom but not a substitute for real RAM.
 
 When in doubt: pick the reversible option and measure.
+
+---
+
+## 8. Giving tuning advice
+
+For agents and people recommending a change to someone's machine. Each recommendation says:
+1. What the change does.
+2. The root cause it hits (compute, memory latency/cache misses, RAM pressure -> thrash, disk I/O wait, network latency/bandwidth, thermal throttling), and why.
+3. The exact command or setting, with OS-specific steps where Windows, Linux and macOS differ.
+4. How to verify it: a before/after measurement.
+5. How to roll it back.
+
+- Don't guess hardware state: collect CPU, RAM, disk type and OS first.
+- Label each suggestion safe/reversible or risky/system-wide. When several work, put the lowest-risk, highest-payoff one first, and separate quick wins from deeper fixes.
+- Prefer checklists and copy-paste commands, tables for measurements, and a short "if you only do 3 things" list for an overwhelmed machine.
+- Don't recommend heavyweight tools or more background load on a machine that is already struggling.
+- Diagnostic scripts are read-only by default.
