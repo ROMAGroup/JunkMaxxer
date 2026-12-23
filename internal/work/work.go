@@ -37,6 +37,8 @@ type Entry struct {
 	Meta
 	Path  string `json:"path"`
 	Bytes int64  `json:"bytes"`
+
+	unread bool // part of it could not be read, so Bytes and LastUsed may be too low
 }
 
 // Root is where experiment areas live: JM_WORK if set, otherwise JM_HOME/work.
@@ -84,11 +86,11 @@ func List(root string) ([]Entry, error) {
 		}
 		// "Last used" is the newest change anywhere in the area, not just its creation time, so
 		// -older-than never selects an area that is in active use.
-		size, newest, _ := measure(p, filepath.Join(p, "meta.json"))
+		size, newest, err := measure(p, filepath.Join(p, "meta.json"))
 		if newest.After(m.LastUsed) {
 			m.LastUsed = newest.UTC()
 		}
-		out = append(out, Entry{Meta: m, Path: p, Bytes: size})
+		out = append(out, Entry{Meta: m, Path: p, Bytes: size, unread: err != nil})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].LastUsed.Before(out[j].LastUsed) })
 	return out, nil
@@ -133,9 +135,12 @@ type Item struct {
 type Plan struct {
 	Items     []Item   `json:"items"`
 	Protected []string `json:"protected_skipped,omitempty"`
-	Bytes     int64    `json:"bytes"`
-	Token     string   `json:"token"`
-	Applied   bool     `json:"applied"`
+	// Unread are folders that could not be looked through to the end. What is in them, and whether
+	// it changed since a review, is unknown, so they are never removed.
+	Unread  []string `json:"unreadable_skipped,omitempty"`
+	Bytes   int64    `json:"bytes"`
+	Token   string   `json:"token"`
+	Applied bool     `json:"applied"`
 }
 
 // Build lists what a cleaning would remove. It deletes nothing.
@@ -156,15 +161,16 @@ func Build(o Options) (Plan, error) {
 			p.Protected = append(p.Protected, e.Path)
 			continue
 		}
+		if e.unread {
+			p.Unread = append(p.Unread, e.Path)
+			continue
+		}
 		p.Items = append(p.Items, Item{Kind: "area", Name: e.Name, Path: e.Path, Bytes: e.Bytes, Last: e.LastUsed})
 	}
 	if o.Scratch && o.Tasks != "" {
-		items, protected, err := scratchItems(o)
-		if err != nil {
+		if err := p.addScratch(o); err != nil {
 			return p, err
 		}
-		p.Items = append(p.Items, items...)
-		p.Protected = append(p.Protected, protected...)
 	}
 	sort.Slice(p.Items, func(i, j int) bool { return p.Items[i].Path < p.Items[j].Path })
 	for _, it := range p.Items {
@@ -210,16 +216,15 @@ func Apply(o Options, token string) (Plan, error) {
 	return p, nil
 }
 
-func scratchItems(o Options) ([]Item, []string, error) {
+// addScratch adds the scratch folders of finished tasks.
+func (p *Plan) addScratch(o Options) error {
 	dirs, err := os.ReadDir(o.Tasks)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, nil, err
+		return err
 	}
-	var items []Item
-	var protected []string
 	for _, d := range dirs {
 		if !d.IsDir() || !store.ValidName(d.Name()) {
 			continue
@@ -234,16 +239,20 @@ func scratchItems(o Options) ([]Item, []string, error) {
 			continue
 		}
 		if policy.Overlapping(o.Protect, scratch) {
-			protected = append(protected, scratch)
+			p.Protected = append(p.Protected, scratch)
 			continue
 		}
-		size, newest, _ := measure(scratch, "")
+		size, newest, err := measure(scratch, "")
+		if err != nil {
+			p.Unread = append(p.Unread, scratch)
+			continue
+		}
 		if fi.ModTime().After(newest) { // empty, or something in it was removed since
 			newest = fi.ModTime()
 		}
-		items = append(items, Item{Kind: "scratch", Name: d.Name(), Path: scratch, Bytes: size, Last: newest})
+		p.Items = append(p.Items, Item{Kind: "scratch", Name: d.Name(), Path: scratch, Bytes: size, Last: newest})
 	}
-	return items, protected, nil
+	return nil
 }
 
 func tokenOf(items []Item) string {
@@ -313,21 +322,27 @@ func CheckRoot(home, root string, protect []string) error {
 }
 
 // measure returns a folder's size and the newest modification time inside it. The folder itself
-// and the file named by skip are left out of the time: writing an area's meta.json, as marking it
-// does, doesn't count as using the area.
+// and the file named by skip are left out: writing an area's meta.json, as marking it does,
+// doesn't count as using the area. With an error, part of the folder could not be read and
+// both are only what was seen.
 func measure(dir, skip string) (int64, time.Time, error) {
 	var total int64
 	var newest time.Time
+	var unread error
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		var info fs.FileInfo
+		if err == nil {
+			info, err = d.Info()
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // removed since its folder was listed
+		}
 		if err != nil {
-			return err
+			unread = err
+			return nil // the rest still counts
 		}
 		if p == dir || p == skip {
 			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
 		}
 		if info.ModTime().After(newest) {
 			newest = info.ModTime()
@@ -337,5 +352,5 @@ func measure(dir, skip string) (int64, time.Time, error) {
 		}
 		return nil
 	})
-	return total, newest, err
+	return total, newest, errors.Join(unread, err)
 }

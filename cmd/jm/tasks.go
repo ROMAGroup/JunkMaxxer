@@ -329,6 +329,9 @@ func printCleanPlan(root string, p work.Plan) {
 	for _, s := range p.Protected {
 		fmt.Printf("  protected (skipped): %s\n", s)
 	}
+	for _, s := range p.Unread {
+		fmt.Printf("  not fully readable (skipped): %s\n", s)
+	}
 	verb := "would free"
 	if p.Applied {
 		verb = "freed"

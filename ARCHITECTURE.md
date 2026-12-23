@@ -294,7 +294,7 @@ Cleanup is designed to avoid destroying important machine-purpose work.
 - Work areas under `JM_WORK`/`JM_HOME/work` are **protected by default** (`Disposable: false`).
 - `jm work new` creates an area; pass `-disposable` only when that area is truly throwaway.
 - `jm work keep <name>` / `jm work disposable <name>` explicitly changes state.
-- `jm clean` is a dry run by default. It returns a plan token; actual deletion requires `-confirm <token>` and the plan is rechecked before apply. The token covers each item's path, size and newest change, so work done in an area after the review makes it stale.
+- `jm clean` is a dry run by default. It returns a plan token; actual deletion requires `-confirm <token>` and the plan is rechecked before apply. The token covers each item's path, size and newest change, so work done in an area after the review makes it stale. A folder that can't be read to its end is listed and never removed.
 - Only JunkMaxxer-owned directories (with `meta.json`) are eligible. Unknown paths are skipped.
 - Protected paths (from policy) and paths overlapping `JM_HOME` are never removed.
 - `-scratch` clears scratch for finished task runs only; tasks with `run.lock` are skipped.

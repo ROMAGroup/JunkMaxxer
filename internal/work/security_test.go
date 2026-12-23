@@ -3,6 +3,7 @@ package work
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -85,6 +86,75 @@ func TestScratchTokenIsStaleOnceAFileChanged(t *testing.T) {
 		if _, err := Apply(o, p.Token); err != nil || exists(data) {
 			t.Errorf("%s: a new review is enough: %v", name, err)
 		}
+	}
+}
+
+// Removing an empty file changes neither the size nor the newest file, only the folder.
+func TestScratchTokenIsStaleOnceAFileIsGone(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-48 * time.Hour)
+	tasks := t.TempDir()
+	scratch := filepath.Join(tasks, "task", "scratch")
+	marker := filepath.Join(scratch, "marker")
+	if err := os.MkdirAll(scratch, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rest := filepath.Join(scratch, "rest")
+	for _, p := range []string{marker, rest} {
+		if err := os.WriteFile(p, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{marker, rest, scratch} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o := Options{Root: t.TempDir(), Tasks: tasks, Scratch: true, Now: now}
+	p, err := Build(o)
+	if err != nil || len(p.Items) != 1 {
+		t.Fatalf("%+v, %v", p, err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Apply(o, p.Token); err == nil || !exists(scratch) {
+		t.Fatalf("the token of the earlier review was accepted: %v", err)
+	}
+}
+
+// What can't be looked into can't be reviewed, so it is named and left alone, and the rest of the
+// plan goes ahead.
+func TestAFolderThatCannotBeReadToItsEndIsNotRemoved(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-48 * time.Hour)
+	root, tasks := t.TempDir(), t.TempDir()
+	mkArea(t, root, "closed", old, 10, true)
+	mkArea(t, root, "open", old, 10, true)
+	area, scratch := filepath.Join(root, "closed"), filepath.Join(tasks, "task", "scratch")
+	for _, dir := range []string{area, scratch} {
+		inner := filepath.Join(dir, "a-private")
+		if err := os.MkdirAll(inner, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(inner, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(inner, 0o700) })
+		if _, err := os.ReadDir(inner); err == nil {
+			t.Skip("this user can read every folder")
+		}
+	}
+	o := Options{Root: root, Tasks: tasks, Scratch: true, Now: now}
+	p, err := Build(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(p.Items) != 1 || p.Items[0].Name != "open" || !slices.Equal(p.Unread, []string{area, scratch}) {
+		t.Fatalf("items %+v, unreadable %v", p.Items, p.Unread)
+	}
+	if _, err := Apply(o, p.Token); err != nil || !exists(filepath.Join(area, "data.bin")) || !exists(scratch) || exists(filepath.Join(root, "open")) {
+		t.Fatalf("%v", err)
 	}
 }
 
