@@ -1161,7 +1161,9 @@ func TestTokensThatAreSecretsAreNotCounts(t *testing.T) {
 		{"ADMIN_TOKEN=hunter2LEAK"}, {"--admin-token", "hunter2LEAK"}, {"--admin-token=LEAK"}, {"GEMINI_TOKEN=hunter2LEAK"},
 		{"NEW_RELIC_TOKEN=hunter2LEAK"}, {"NEW_RELIC_TOKENS=hunter2LEAK"}, {"CONTEXT7_TOKEN=LEAK"}, {"INPUT_TOKEN=LEAK"}, {"sh -c 'MINIO_TOKEN=hunter2LEAK go'"},
 		{"--user=admin:LEAK"}, {"-uadmin:LEAK"}, {"--build-arg=TOKEN=a(b)LEAK"}, {"--header=X-Api-Key: a(b)LEAK"},
-		{"https://u:p/LEAK@h/x"}, {"redis://:p@LEAK@h"},
+		{"https://u:p/LEAK@h/x"}, {"redis://:p@LEAK@h"}, {"postgres://app:o'LEAK@db/x"}, {"postgres://app:a<LEAK@db/x"},
+		{"DB_PASSWORD=LEAKpass=2024"}, {"--password=LEAKsecret:x1"}, {"TOKEN=LEAKpwd=="},
+		{"BRAINTREE_TOKENIZATION_KEY=LEAK"}, {"TOKEN_TYPEFORM=LEAK"}, {"ADMIN_TOKENS=LEAK"},
 	} {
 		redactArgs(a)
 		if strings.Contains(strings.Join(a, " "), "LEAK") {
@@ -1171,7 +1173,7 @@ func TestTokensThatAreSecretsAreNotCounts(t *testing.T) {
 	if got := Redact(`admin_token: "hunter2LEAK"`); strings.Contains(got, "LEAK") {
 		t.Errorf("%q", got)
 	}
-	for _, a := range []string{"maxTokens=4096", "--max-new-tokens=512", "n_tokens = 4096", "http://localhost:8080/v1"} {
+	for _, a := range []string{"maxTokens=4096", "--max-new-tokens=512", "n_tokens = 4096", "completion_tokens=99", "token_count=1234", "http://localhost:8080/v1", "http://localhost:8080/@vite/client"} {
 		got := []string{a}
 		if redactArgs(got); got[0] != a || Redact(a) != a {
 			t.Errorf("a setting was lost: %q, %q", got[0], Redact(a))
