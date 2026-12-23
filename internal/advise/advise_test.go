@@ -1110,3 +1110,48 @@ func TestIncludedTextIsBounded(t *testing.T) {
 		t.Errorf("%d bytes included, %d refusals: %q", total, len(s.Withheld), s.Withheld)
 	}
 }
+
+func TestArgumentSecretsAreWithheldWhole(t *testing.T) {
+	for _, a := range [][]string{
+		{"--password=hunter(2)LEAK"}, {"--password=ab12,cdefLEAK"}, {"--password=correct horse LEAK"}, {"--password=LEAK"},
+		{"-H", "Authorization: Basic dXNlcjpwLEAK"}, {"-H", "X-Api-Key: abc.def.LEAK"}, {"MYSQL_PWD=hunter2LEAK"},
+		{"--pwd", "LEAK"}, {"-u", "admin:hunterLEAK"}, {"redis://:s3cretLEAK@h/0"}, {"sh -c 'curl --token t.o.LEAK x'"},
+	} {
+		redactArgs(a)
+		if strings.Contains(strings.Join(a, " "), "LEAK") {
+			t.Errorf("%q", a)
+		}
+	}
+	for _, s := range []string{"password: abc!def.LEAK", "password=a(b)cdLEAK", "authors:\n  - Ann LEAK\n  - Bob LEAK\nname: x"} {
+		if got := Redact(s); strings.Contains(got, "LEAK") {
+			t.Errorf("%q", got)
+		}
+	}
+	keep := []string{"--max-tokens", "512", "--tokenizer", "fast.json", "--max-new-tokens=512", "GOMAXPROCS=4", "-p", "8", "--passes", "3"}
+	got := slices.Clone(keep[:8])
+	redactArgs(got)
+	if !slices.Equal(got, keep[:8]) {
+		t.Errorf("settings were lost: %q", got)
+	}
+	for _, code := range []string{"if token==None:", "n = n -token_len + 4", "if token == nil {", "max_tokens = 4096"} {
+		if got := Redact(code); got != code {
+			t.Errorf("code was changed: %q", got)
+		}
+	}
+}
+
+func TestProfilesAndCutAnswersAreRedacted(t *testing.T) {
+	home, tg := fixture(t)
+	p := profile("waiting")
+	p.Notes = []string{"it printed password=hunter2hunter2"}
+	putProfile(t, home, p)
+	c, err := Pack(home, tg, nil)
+	if err != nil || len(c.Profile.Notes) != 1 || strings.Contains(c.Profile.Notes[0], "hunter2") {
+		t.Errorf("%+v %v", c.Profile, err)
+	}
+	// Cut to 120 characters first, too little of the key would be left to know it by.
+	it, _ := sanitize(rawItem{Title: strings.Repeat("x", 108) + " sk-abcdefghijklmnopqrstuvwx", What: "w", Change: "c"}, Software, nil)
+	if strings.Contains(it.Title, "sk-abc") {
+		t.Errorf("%q", it.Title)
+	}
+}

@@ -299,24 +299,52 @@ func excerpt(root, rel string, limit int) (Excerpt, error) {
 	return e, nil
 }
 
+// secretWord is a name, or a part of one, that says its value is a secret.
+const secretWord = `(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)`
+
 var (
-	// name = value, name: value, "name": "value" where the name says the value is a secret. A
-	// quoted value is always removed. A bare one is removed when it is a single opaque word, which
-	// is what a secret looks like and what code (a call, a field access) does not.
-	reSecretQuoted = regexp.MustCompile(`(?i)((?:pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[a-z0-9_.-]*["']?\s*[:=]+\s*)("[^"\n]*"|'[^'\n]*')`)
-	reSecretBare   = regexp.MustCompile(`(?i)((?:pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[a-z0-9_.-]*["']?\s*[:=]+\s*)([A-Za-z0-9+/_=~-]{4,})(\s|[,;]|$)`)
-	// Settings files and command lines: NAME=value without spaces, "ENV NAME value", "--name value".
-	reSecretTight = regexp.MustCompile(`(?i)((?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[a-z0-9_.-]*=)([^\s"'(){}\[\],;]{4,})(\s|[,;"']|$)`)
-	reSecretWord  = regexp.MustCompile(`(?im)(^\s*(?:ENV|ARG|SET)\s+[a-z0-9_]*(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[a-z0-9_]*\s+|(?:^|\s)--?[a-z0-9_-]*(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[a-z0-9_-]*\s+)([^\s-]\S*)`)
-	reBearer      = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{12,}`)
-	reURLUser     = regexp.MustCompile(`(://)[^/\s:@]+:[^/\s@]+@`)
+	// name = value, name: value, "name": "value". A quoted value is always removed. A bare one is
+	// removed when it is a single opaque word, which is what a secret looks like and what code (a
+	// call, a field access, a comparison) does not.
+	reSecretQuoted = regexp.MustCompile(`(?i)([a-z0-9_-]*` + secretWord + `[a-z0-9_.-]*["']?\s*(?::=|=>|[:=])\s*)("[^"\n]*"|'[^'\n]*')`)
+	reSecretBare   = regexp.MustCompile(`(?i)([a-z0-9_-]*` + secretWord + `[a-z0-9_.-]*["']?\s*(?::=|=>|[:=])\s*)([a-z0-9+/_~-][a-z0-9+/_=~-]{3,})(\s|[,;]|$)`)
+	// A whole line of a settings file; NAME=value without spaces; "ENV NAME value", "--name value".
+	reSecretLine  = regexp.MustCompile(`(?im)^([ \t-]*[a-z0-9_.-]*` + secretWord + `[a-z0-9_.-]*(?:=|:[ \t]+))([^\s"'=]\S{3,})()[ \t]*$`)
+	reSecretTight = regexp.MustCompile(`(?i)([a-z0-9_-]*` + secretWord + `[a-z0-9_.-]*=)([^\s"'(){}\[\],;=][^\s"'(){}\[\],;]{3,})(\s|[,;"']|$)`)
+	reSecretWord  = regexp.MustCompile(`(?im)(^\s*(?:ENV|ARG|SET)\s+[a-z0-9_]*` + secretWord + `[a-z0-9_]*\s+|(?:^|\s)--?[a-z0-9_-]*` + secretWord + `[a-z0-9_-]*\s+)([^\s-]\S{3,})()`)
+	reBearer      = regexp.MustCompile(`(?i)(bearer\s+|authorization["']?\s*[:=]\s*["']?basic\s+)[A-Za-z0-9._~+/=-]{8,}`)
+	reURLUser     = regexp.MustCompile(`(://)[^/\s:@]*:[^/\s@]+@`)
 	reKnownKey    = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})`)
+	// Names of a language model's tokens and of a parser's: settings that advice depends on.
+	reCountedToken = regexp.MustCompile(`(?i)(?:max|min|num|new|total|input|output|prompt|context)[a-z0-9_-]*tokens?|tokeniz[a-z]*|token[_-]?(?:len|length|count|limit|size|type)`)
+	reSecretName   = regexp.MustCompile(`(?i)` + secretWord)
 	// Who wrote a program is not needed to make it faster, and it is a person's name and address.
 	rePerson = regexp.MustCompile(`(?im)^(\s*["']?(?:authors?|maintainers?|contributors?|email|owner)["']?\s*[:=]\s*)(.+)$`)
-	// The same, spread over lines: "author": {...}, authors = [...].
-	rePeople = regexp.MustCompile(`(?i)(["']?\b(?:authors?|maintainers?|contributors?)["']?\s*[:=]\s*)(\{[^{}]*(?:\}|\z)|\[[^\[\]]*(?:\]|\z))`)
+	// The same, spread over lines: "author": {...}, authors = [...], and a YAML list.
+	rePeople = regexp.MustCompile(`(?im)(["']?\b(?:authors?|maintainers?|contributors?)["']?\s*[:=]\s*)(\{[^{}]*(?:\}|\z)|\[[^\[\]]*(?:\]|\z)|(?:\s*^[ \t]*- .*$)+)`)
 	reEmail  = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
 )
+
+// isSecretName reports whether a name still speaks of a secret without the words that only count
+// or name tokens.
+func isSecretName(name string) bool {
+	return reSecretName.MatchString(reCountedToken.ReplaceAllString(name, ""))
+}
+
+// hideValues replaces group 2 of every match whose group 1 names a secret.
+func hideValues(re *regexp.Regexp, s string) string {
+	var b strings.Builder
+	at := 0
+	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
+		if !isSecretName(s[m[2]:m[3]]) {
+			continue
+		}
+		b.WriteString(s[at:m[4]])
+		b.WriteString("[redacted]")
+		at = m[5]
+	}
+	return b.String() + s[at:]
+}
 
 // Redact removes what looks like a credential or a person from text that is about to leave the
 // machine. It is a net, not a proof: `jm advise NAME -context` prints exactly what would be sent,
@@ -325,25 +353,35 @@ func Redact(s string) string {
 	s = rePeople.ReplaceAllString(s, "${1}[withheld]")
 	s = rePerson.ReplaceAllString(s, "${1}[withheld]")
 	s = reBearer.ReplaceAllString(s, "${1}[redacted]") // first: "Authorization: Bearer X" would otherwise lose only the word Bearer
-	s = reSecretQuoted.ReplaceAllString(s, "${1}[redacted]")
-	s = reSecretBare.ReplaceAllString(s, "${1}[redacted]${3}")
-	s = reSecretTight.ReplaceAllString(s, "${1}[redacted]${3}")
-	s = reSecretWord.ReplaceAllString(s, "${1}[redacted]")
+	for _, re := range []*regexp.Regexp{reSecretQuoted, reSecretBare, reSecretLine, reSecretTight, reSecretWord} {
+		s = hideValues(re, s)
+	}
 	s = reURLUser.ReplaceAllString(s, "${1}[redacted]@")
 	s = reKnownKey.ReplaceAllString(s, "[redacted]")
 	s = reEmail.ReplaceAllString(s, "[email]")
 	return s
 }
 
-var reSecretFlag = regexp.MustCompile(`(?i)^--?[a-z0-9_-]*(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[a-z0-9_-]*$`)
+var (
+	reSecretFlag = regexp.MustCompile(`(?i)^--?[a-z0-9_.-]*` + secretWord + `[a-z0-9_.-]*$`)
+	reSecretArg  = regexp.MustCompile(`(?is)^([a-z0-9_./-]*` + secretWord + `[a-z0-9_.-]*\s*[=:]\s*)(.+)$`)
+)
 
-// redactArgs redacts a command line in place. A flag's value may be the next argument.
+// redactArgs redacts a command line, or a list of settings, in place. Here it is known where a
+// value ends, so all of it goes: --password=X, NAME=X, "Header: X", and X after --password.
 func redactArgs(args []string) {
+	was := ""
 	for i, a := range args {
-		if i > 0 && reSecretFlag.MatchString(args[i-1]) && !strings.HasPrefix(a, "--") {
+		m := reSecretArg.FindStringSubmatch(a)
+		switch {
+		case reSecretFlag.MatchString(was) && isSecretName(was) && !strings.HasPrefix(a, "--"),
+			(was == "-u" || was == "--user") && strings.Contains(a, ":"):
 			args[i] = "[redacted]"
-			continue
+		case m != nil && isSecretName(m[1]):
+			args[i] = m[1] + "[redacted]"
+		default:
+			args[i] = Redact(a)
 		}
-		args[i] = Redact(a)
+		was = a
 	}
 }

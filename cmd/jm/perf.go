@@ -59,10 +59,18 @@ type governFlags struct {
 	perJobMB *int64
 	lean     *bool
 	profile  *string
+	fs       *flag.FlagSet
+}
+
+// given reports whether the flag was typed, even with its default value.
+func (g governFlags) given(name string) (yes bool) {
+	g.fs.Visit(func(f *flag.Flag) { yes = yes || f.Name == name })
+	return yes
 }
 
 func addGovernFlags(fs *flag.FlagSet) governFlags {
 	return governFlags{
+		fs:       fs,
 		jobs:     fs.Int("jobs", 0, "parallel jobs (default: from policy.json RAM budget; 1 without a policy)"),
 		perJobMB: fs.Int64("per-job-mb", govern.DefaultPerJobMB, "RAM one build/test job needs, in MB"),
 		lean:     fs.Bool("lean", false, "leave no resident build daemons holding RAM after the run (Gradle, Nx, sccache); see jm cache"),
@@ -123,7 +131,7 @@ func (g governFlags) planBeside(shareJobs int) (govern.Plan, error) {
 		pol = &p
 	}
 	perJob := *g.perJobMB
-	if in := share.PerJobMB(home); in > 0 && perJob == govern.DefaultPerJobMB {
+	if in := share.PerJobMB(home); in > 0 && !g.given("per-job-mb") {
 		perJob = in // inside another governed command, which said what a job here needs
 	}
 	opt := govern.Options{Jobs: *g.jobs, PerJobMB: perJob, Lean: *g.lean, ShareJobs: shareJobs}
@@ -326,9 +334,12 @@ func cmdBench(args []string) error {
 	opt := meter.Options{TailLines: 20, Timeout: *timeout}
 	if !*raw {
 		// Runs of one label are only comparable with one job count, so it is not lowered here.
-		_, lease, err := g.claim(p, argv, *wait, true)
+		beside, lease, err := g.claim(p, argv, *wait, true)
 		if err != nil {
 			return err
+		}
+		for _, n := range beside.Notes[len(p.Notes):] {
+			fmt.Fprintln(os.Stderr, "note:", n)
 		}
 		defer lease.Release()
 		if lease != nil && lease.Late {

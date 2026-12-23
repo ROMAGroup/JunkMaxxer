@@ -594,8 +594,9 @@ func fitting(n int, at func(int) any) int {
 }
 
 // guarded refuses a file in a folder that the device's policy protects. Windows has more than one
-// name for a folder (a share of the computer itself, a device path), so the folders above the file
-// are also compared by identity, and what cannot be compared is refused.
+// name for a folder. The folders above the file are compared by identity too, and names of shares
+// and devices are refused: a share can begin inside a protected folder, which then is not above it.
+// A drive letter made with subst can as well, and is not noticed.
 func (d *Device) guarded(name string) error {
 	pol, err := policy.Load(d.Home)
 	if errors.Is(err, policy.ErrMissing) || err == nil && len(pol.Protect) == 0 {
@@ -604,8 +605,8 @@ func (d *Device) guarded(name string) error {
 	if err != nil {
 		return fmt.Errorf("which folders are protected here is unknown, so nothing was written: %w", err)
 	}
-	if strings.HasPrefix(name, `\\.\`) || strings.HasPrefix(name, `\\?\`) {
-		return errors.New("give the ordinary path of the file; with this one it cannot be told whether its folder is protected")
+	if strings.HasPrefix(name, `\\`) {
+		return errors.New("this device protects folders, and with the name of a share or a device it cannot be told whether the file is in one; give its ordinary path")
 	}
 	for _, keep := range pol.Protect {
 		if _, err := store.Resolve(keep); err != nil {

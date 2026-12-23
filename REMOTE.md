@@ -46,7 +46,8 @@ In Git Bash set `MSYS_NO_PATHCONV=1`, or it rewrites arguments such as `/c`.
 - **Files are safe to edit.** A write goes through only if the file still is what was read, so a
   change made meanwhile on the device is never lost. The old version is kept (the last 200 changes,
   at most 512 MB) and `undo` restores it, unless the file was changed again since. Folders that the
-  device's policy protects are refused. This covers `put`, `edit` and `undo`; what a command run with `run`
+  device's policy protects are refused. This covers `put`, `edit` and `undo` (while
+  folders are protected, names of network shares are refused for these too); what a command run with `run`
   does is not kept and cannot be undone.
 - **Commands** get the device's own job limits (as `jm exec` gives them), stop after 10 minutes unless
   `-timeout` says otherwise, and stop when the connection, the permission or JunkMaxxer ends. On

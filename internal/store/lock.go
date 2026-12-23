@@ -29,8 +29,8 @@ func Lock(path string) (*Locked, error) {
 	if err != nil {
 		return nil, err
 	}
-	start := time.Now()
-	deadline := start.Add(lockWaitLimit)
+	deadline := time.Now().Add(lockWaitLimit)
+	var denied time.Time // since when, without a break, there is no lock and none can be made
 	for {
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err == nil {
@@ -60,8 +60,12 @@ func Lock(path string) (*Locked, error) {
 				continue
 			}
 		}
-		if _, serr := os.Stat(path); errors.Is(err, fs.ErrPermission) && errors.Is(serr, fs.ErrNotExist) && time.Since(start) > 2*time.Second {
-			return nil, err // there is no lock: this folder cannot be written
+		if _, serr := os.Stat(path); !errors.Is(err, fs.ErrPermission) || !errors.Is(serr, fs.ErrNotExist) {
+			denied = time.Time{}
+		} else if denied.IsZero() {
+			denied = time.Now()
+		} else if time.Since(denied) > 2*time.Second {
+			return nil, err // this folder cannot be written
 		}
 		if time.Now().After(deadline) {
 			if errors.Is(err, fs.ErrPermission) {

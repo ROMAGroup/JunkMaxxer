@@ -91,13 +91,13 @@ func (w Caller) Connect(ctx context.Context) (*Session, error) {
 			}
 			known := strangers.Enter(raw)
 			go func() {
-				defer known()
 				c, _, err := link.Accept(raw, cert, func(id string) []byte {
 					if id == w.Device.ID {
 						return w.Device.Key
 					}
 					return nil
 				})
+				known()
 				if err != nil {
 					return
 				}

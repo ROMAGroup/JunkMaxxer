@@ -272,7 +272,11 @@ func TestTheCanaryWaitsForRoomButNotForEver(t *testing.T) {
 	defer holder.Release()
 	was := canaryWait
 	defer func() { canaryWait = was }()
-	c := control.Canary{Argv: []string{"jm-test-no-such-command"}, Runs: 1}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := control.Canary{Argv: []string{exe, "-test.run=^$"}, Runs: 1}
 	canaryWait = 50 * time.Millisecond
 	if _, ok := canary(w.home, c)(); ok {
 		t.Error("it measured beside other work")
@@ -294,5 +298,9 @@ func TestTheCanaryWaitsForRoomButNotForEver(t *testing.T) {
 	WithdrawStop(w.home)
 	if _, err := os.Stat(stopPath(w.home)); err == nil {
 		t.Error("the request is still there")
+	}
+	holder.Release()
+	if ms, ok := canary(w.home, c)(); !ok || len(ms) != 1 {
+		t.Errorf("with room it measures: %v %v", ms, ok)
 	}
 }

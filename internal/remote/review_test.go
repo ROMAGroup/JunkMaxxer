@@ -177,3 +177,68 @@ func TestUndoTakesNoPathForAnID(t *testing.T) {
 		t.Errorf("%v, now %q", err, read(f))
 	}
 }
+
+// Between two requests, or during a long one, nobody asks: only the watcher notices.
+func TestAnIdleConnectionEndsWithThePairing(t *testing.T) {
+	p := newPair(t)
+	s := p.connect(t)
+	setLink(t, p.dev, bytes.Repeat([]byte{5}, 32))
+	if _, err := Allow(p.dev); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() { defer close(ended); _, _, _ = recv(s.c) }()
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Error("the connection of the computer paired before stays open")
+	}
+}
+
+func TestAShareIsNoWayIntoAProtectedFolder(t *testing.T) {
+	p := newPair(t)
+	protect(t, p, t.TempDir())
+	for _, n := range []string{`\\localhost\ADMIN$\Temp\x`, `\\.\C:\x`, `\\?\GLOBALROOT\x`} {
+		if p.d.guarded(n) == nil {
+			t.Errorf("%s allowed", n)
+		}
+	}
+}
+
+func TestALongListFitsIntoOneFrame(t *testing.T) {
+	d, at := &Device{Home: t.TempDir()}, t.TempDir()
+	for i := range 900 { // & takes six bytes in JSON
+		write(t, filepath.Join(at, strconv.Itoa(i)+strings.Repeat("&", 230)), nil)
+	}
+	r, err := d.list(Op{Path: at})
+	b, _ := json.Marshal(r)
+	if err != nil || !r.More || len(r.Entries) < 100 || len(b) > link.MaxFrame {
+		t.Errorf("%d entries, more %v, %d bytes, %v", len(r.Entries), r.More, len(b), err)
+	}
+}
+
+func TestAnIDFromTheDeviceIsChecked(t *testing.T) {
+	p := newPair(t)
+	p.stop()
+	at := net.JoinHostPort("127.0.0.1", strconv.Itoa(p.w.Port))
+	go func() {
+		for range 200 {
+			c, err := link.Dial(at, time.Second, "dev1", bytes.Repeat([]byte{9}, 32))
+			if err != nil {
+				time.Sleep(20 * time.Millisecond)
+				continue
+			}
+			defer c.Close()
+			_ = c.SendJSON(link.TState, Hello{Name: "x"})
+			_, _, _ = recv(c)
+			_ = c.SendJSON(link.TResult, Reply{OK: true, ID: "1; shutdown"})
+			_, _, _ = recv(c)
+			return
+		}
+	}()
+	s := p.connect(t)
+	defer s.Kill()
+	if r, err := s.Do(Op{Do: DoUndo}); err == nil {
+		t.Errorf("%q would be printed inside a command to type", r.ID)
+	}
+}

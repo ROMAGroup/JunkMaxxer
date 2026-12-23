@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"os"
 	"runtime"
@@ -14,6 +15,7 @@ import (
 	"junkmaxxer/internal/advise"
 	"junkmaxxer/internal/bench"
 	"junkmaxxer/internal/control"
+	"junkmaxxer/internal/govern"
 	"junkmaxxer/internal/share"
 	"junkmaxxer/internal/store"
 )
@@ -130,6 +132,9 @@ func TestChoosingAProviderDropsTheOldCommand(t *testing.T) {
 	if a := set("-provider", "subscription", "-command", "my-claude -p"); len(a.Command) != 2 {
 		t.Errorf("a command given with the provider was dropped: %+v", a)
 	}
+	if a := set("-provider", "subscription", "-max-calls", "5"); len(a.Command) != 2 {
+		t.Errorf("naming the same provider again dropped its command: %+v", a)
+	}
 	if err := cmdAgent([]string{"set", "-provider", "api", "-command", "x"}); err == nil {
 		t.Error("a command the provider would never run was accepted")
 	}
@@ -179,6 +184,14 @@ func TestCommandsShareTheBudget(t *testing.T) {
 	}
 	defer outer.Release()
 	t.Setenv(share.EnvVar, outer.Env()[0][len(share.EnvVar)+1:])
+	fs = flag.NewFlagSet("t", flag.ContinueOnError)
+	asked := addGovernFlags(fs)
+	if err := fs.Parse([]string{"-per-job-mb", fmt.Sprint(govern.DefaultPerJobMB)}); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := asked.plan(); err != nil || p.PerJobMB != govern.DefaultPerJobMB {
+		t.Errorf("a number that was typed became %d (%v)", p.PerJobMB, err)
+	}
 	inner := addGovernFlags(flag.NewFlagSet("t", flag.ContinueOnError))
 	if p, err := inner.plan(); err != nil || p.PerJobMB != 256 {
 		t.Errorf("inside a command that needs 256 MB per job the default is %d (%v)", p.PerJobMB, err)

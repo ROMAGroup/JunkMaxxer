@@ -20,16 +20,11 @@ func TestRemoteSaysWhatIsWrongBeforeItWaits(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("JM_HOME", home)
 	saveJSON(t, filepath.Join(home, "devices", "dev1", "device.json"), deploy.Device{ID: "dev1", Name: "Old", Key: bytes.Repeat([]byte{9}, 32)})
-	// The permission is refused to an administrator's terminal before anything else (CI on Windows is one).
-	allow := "not paired"
-	if remote.Elevated() {
-		allow = "administrator rights"
-	}
 	start := time.Now()
 	for args, want := range map[string]string{
 		"": "usage", "nonsense": "usage", "run Old": "usage", "run -- x": "usage", "get Old": "usage", "put Old x": "usage",
 		"ping Other": "no device is called", "put Old /no/such/file x": "no such|cannot find",
-		"edit Old x": "-old", "edit Old x -old a -old-file b": "two answers", "off now": "usage", "allow": allow,
+		"edit Old x": "-old", "edit Old x -old a -old-file b": "two answers", "off now": "usage", "allow": "not paired",
 	} {
 		err := cmdRemote(strings.Fields(args))
 		ok := false
@@ -40,7 +35,11 @@ func TestRemoteSaysWhatIsWrongBeforeItWaits(t *testing.T) {
 			t.Errorf("remote %s: %v", args, err)
 		}
 	}
-	if err := cmdJoin([]string{"-self", "-allow-remote"}); err == nil || !strings.Contains(err.Error(), "pairing") {
+	want := "pairing"
+	if remote.Elevated() { // refused before anything else; CI on Windows is an administrator
+		want = "administrator rights"
+	}
+	if err := cmdJoin([]string{"-self", "-allow-remote"}); err == nil || !strings.Contains(err.Error(), want) {
 		t.Error(err)
 	}
 	if time.Since(start) > 10*time.Second {

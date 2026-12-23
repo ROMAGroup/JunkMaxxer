@@ -124,6 +124,7 @@ type Host struct {
 	secret []byte
 	cert   tls.Certificate
 	crowd  *link.Crowd
+	downs  chan struct{} // one for each page or download that is open
 	web    *http.Server
 	webL   *handoff
 }
@@ -137,7 +138,7 @@ func (h *Host) Start() error {
 	if h.cert, err = link.Certificate(); err != nil {
 		return err
 	}
-	h.crowd = link.NewCrowd(16)
+	h.crowd, h.downs = link.NewCrowd(16), make(chan struct{}, maxDownloads)
 	h.webL = &handoff{c: make(chan net.Conn), closed: make(chan struct{})}
 	h.web = &http.Server{Handler: h.pages(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second,
 		ErrorLog: log.New(io.Discard, "", 0)}
@@ -175,8 +176,16 @@ func (h *Host) greet(c net.Conn, known func()) {
 	}
 	_ = c.SetReadDeadline(time.Time{})
 	if first[0] != 0x16 { // not a TLS handshake
-		p.closed = known // a download stays a stranger's connection until it ends
-		h.webL.give(p)
+		known()
+		// A download that runs is not cut off for a newcomer. One whose reader has stopped ends
+		// by itself (see Write).
+		select {
+		case h.downs <- struct{}{}:
+			p.closed = func() { <-h.downs }
+			h.webL.give(p)
+		default:
+			c.Close()
+		}
 		return
 	}
 	lc, id, err := link.Accept(p, h.cert, h.key)
@@ -466,6 +475,9 @@ type peeked struct {
 	closed func() // set for a download: told once when it ends
 	once   sync.Once
 }
+
+// maxDownloads is how many pages and downloads may be open at once.
+const maxDownloads = 16
 
 // Write gives up on a reader that has stopped reading.
 func (p *peeked) Write(b []byte) (int, error) {

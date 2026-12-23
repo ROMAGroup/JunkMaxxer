@@ -1,6 +1,7 @@
 package deploy
 
 import (
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -78,5 +79,46 @@ func TestRemovalTakesThePermissionBack(t *testing.T) {
 	_ = in.Remove()
 	if _, err := os.Stat(grant); err == nil {
 		t.Error("remote work stays allowed after an uninstall")
+	}
+}
+
+func TestSilentStrangersDoNotCutADownload(t *testing.T) {
+	b := newBench(t, make([]byte, 48<<20))
+	r, err := http.Get("http://" + b.addr + "/bin/linux-arm64")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	_, _ = io.CopyN(io.Discard, r.Body, 1<<20)
+	for range 20 {
+		c, err := net.Dial("tcp", b.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+	}
+	time.Sleep(300 * time.Millisecond)
+	if _, err := io.Copy(io.Discard, r.Body); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestDownloadsThatStallAreBounded(t *testing.T) {
+	b := newBench(t, make([]byte, 48<<20))
+	served := 0
+	for range maxDownloads + 4 {
+		c, err := net.Dial("tcp", b.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_, _ = io.WriteString(c, "GET /bin/linux-arm64 HTTP/1.1\r\nHost: x\r\n\r\n")
+		_ = c.SetReadDeadline(time.Now().Add(20 * time.Second))
+		if n, _ := c.Read(make([]byte, 16)); n > 0 { // and then it reads no more
+			served++
+		}
+	}
+	if served != maxDownloads {
+		t.Errorf("%d downloads at once, want %d", served, maxDownloads)
 	}
 }

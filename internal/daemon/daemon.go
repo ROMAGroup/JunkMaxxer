@@ -126,14 +126,18 @@ func WithdrawStop(home string) {
 // RequestStop, so that a long wait does not hold that up.
 func untilStopped(home string) (context.Context, context.CancelFunc) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	look := func() {
+		if _, err := os.Stat(stopPath(home)); err == nil {
+			cancel()
+		}
+	}
+	look() // a request that is there already counts even when there is room at once
 	go func() {
 		for ctx.Err() == nil {
-			if _, err := os.Stat(stopPath(home)); err == nil {
-				cancel()
-			}
 			select {
 			case <-ctx.Done():
 			case <-time.After(200 * time.Millisecond):
+				look()
 			}
 		}
 	}()

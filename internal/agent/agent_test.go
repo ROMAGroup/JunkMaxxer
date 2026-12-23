@@ -288,3 +288,15 @@ func TestHTTPErrorsCarryNoCredential(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestAnEchoedAPIKeyIsNotInTheError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"type": "x", "message": "bad key " + r.Header.Get("x-api-key")}})
+	}))
+	defer srv.Close()
+	a := &api{key: "keyLEAK", model: "m", url: srv.URL, http: srv.Client()}
+	if _, err := a.Ask(context.Background(), "", "x"); err == nil || strings.Contains(err.Error(), "LEAK") {
+		t.Errorf("%v", err)
+	}
+}

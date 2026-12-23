@@ -365,3 +365,11 @@ func TestScrubPathCatchesEverySpellingOfAFolder(t *testing.T) {
 		t.Errorf("Scrub: %q", out)
 	}
 }
+
+func TestScrubPathKnowsOtherWaysToWriteAWindowsPath(t *testing.T) {
+	for _, in := range []string{`{"a": "C:\\Users\\someone\\src"}`, "cd /c/Users/someone/src"} {
+		if out := ScrubPath(in, `C:\Users\someone`, "HOME"); strings.Contains(out, "someone") || !strings.Contains(out, "HOME") {
+			t.Errorf("%q -> %q", in, out)
+		}
+	}
+}

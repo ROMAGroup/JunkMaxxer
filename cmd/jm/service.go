@@ -155,7 +155,7 @@ func cmdAgent(args []string) error {
 			if *provider != "" {
 				// The stored command belongs to the old provider. Kept, it would send prompts to
 				// another vendor than the one just chosen.
-				if *provider != control.ProviderCommand {
+				if *provider != control.ProviderCommand && *provider != c.Agent.Provider {
 					c.Agent.Command, c.Agent.Harness, c.Agent.ExploreCommand = nil, "", nil
 				}
 				c.Agent.Provider = *provider
@@ -331,6 +331,9 @@ func launcher(home, kind string) (autostart.Entry, error) {
 	return autostart.Pick(autostart.Detect(autostart.Real(), bin, jmHome), kind)
 }
 
+// busyWait is how long an update waits for a service that is measuring.
+var busyWait = 10 * time.Minute
+
 // updateService gives an installed service this very build. One that was stopped stays stopped, and
 // where none is installed nothing happens.
 func updateService(home string) error {
@@ -354,7 +357,7 @@ func updateService(home string) error {
 	was, err := stopService(home)
 	if err != nil && was { // asked to stop, but busy measuring: giving up now would leave it off
 		gone := func() bool { _, alive := daemon.Running(home, time.Now()); return !alive }
-		if !waitFor(10*time.Minute, gone) {
+		if !waitFor(busyWait, gone) {
 			// Left in place, the request would end the service later, with nobody to start it again.
 			daemon.WithdrawStop(home)
 			if time.Sleep(time.Second); !gone() {

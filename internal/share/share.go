@@ -46,6 +46,7 @@ var (
 	// Longer than a lock left behind by a killed process keeps the holders from renewing.
 	ttl       = store.LockStaleAge + 3*beatEvery
 	lookEvery = 200 * time.Millisecond
+	sweepAge  = time.Hour // far longer than a live one goes without a beat
 )
 
 // Entry is one command in the ledger, in order of arrival.
@@ -173,12 +174,19 @@ func change(led ledger, fn func(es []Entry, now time.Time) []Entry) error {
 		return err
 	}
 	now := time.Now()
-	b, err := json.Marshal(fn(live(es, now), now))
+	es = fn(live(es, now), now)
+	b, err := json.Marshal(es)
 	if err != nil {
 		return err
 	}
 	if err := l.StillHeld(); err != nil {
 		return err
+	}
+	if len(es) == 0 && led.name != "" { // the command it belongs to may have ended before
+		if err := os.Remove(led.path()); !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
 	}
 	return store.WriteFileAtomic(led.path(), b, 0o600)
 }
@@ -365,6 +373,17 @@ func PerJobMB(home string) int64 {
 	return 0
 }
 
+// sweep removes the ledgers inside commands that were killed. The others are removed by the last
+// one in them.
+func sweep(dir string) {
+	old, _ := filepath.Glob(filepath.Join(dir, "in-*"))
+	for _, p := range old {
+		if st, err := os.Stat(p); err == nil && time.Since(st.ModTime()) > sweepAge {
+			_ = os.Remove(p)
+		}
+	}
+}
+
 func (l *Lease) beat() {
 	defer l.done.Done()
 	tk := time.NewTicker(beatEvery)
@@ -417,8 +436,6 @@ func (l *Lease) Release() {
 		close(l.stop)
 		l.done.Wait()
 		_ = drop(l.in, l.entry.Token)
-		own := ledger{l.in.dir, l.entry.Token} // nobody inside it is left
-		_ = os.Remove(own.path())
-		_ = os.Remove(own.lock())
+		sweep(l.in.dir)
 	})
 }

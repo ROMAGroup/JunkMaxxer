@@ -165,9 +165,11 @@ func TestACommandInsideAnotherUsesItsShare(t *testing.T) {
 	}
 	// And one inside that one.
 	t.Setenv(EnvVar, in.Env()[0][len(EnvVar)+1:])
-	if deep := get(t, home, ask(4, time.Hour)); !deep.Nested || deep.Jobs != 4 || deep.Late {
+	deep := get(t, home, ask(4, time.Hour))
+	if !deep.Nested || deep.Jobs != 4 || deep.Late {
 		t.Errorf("two levels down: %+v", deep)
 	}
+	deep.Release()
 	t.Setenv(EnvVar, env[0][len(EnvVar)+1:])
 	in.Release()
 	if es, _ := List(home); len(es) != 1 {
@@ -230,6 +232,29 @@ func TestAnInnerCommandWithBiggerJobsStaysInsideTheClaim(t *testing.T) {
 	t.Setenv(EnvVar, get(t, home, a).Env()[0][len(EnvVar)+1:])
 	if mb := get(t, home, ask(4, 0)).Jobs * 512; mb > 512 {
 		t.Errorf("%d MB of jobs inside a claim of 512 MB", mb)
+	}
+}
+
+func TestNoLedgerIsLeftBehind(t *testing.T) {
+	home := quick(t, 20*time.Millisecond, time.Minute)
+	outer := get(t, home, ask(4, 0))
+	t.Setenv(EnvVar, outer.Env()[0][len(EnvVar)+1:])
+	in := get(t, home, ask(1, 0))
+	outer.Release()
+	time.Sleep(100 * time.Millisecond) // the inner one goes on
+	in.Release()
+	killed := filepath.Join(home, "share", "in-0123456789abcdef.json")
+	if err := os.WriteFile(killed, []byte("[]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * sweepAge)
+	if err := os.Chtimes(killed, old, old); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvVar, "")
+	get(t, home, ask(1, 0)).Release()
+	if left, _ := filepath.Glob(filepath.Join(home, "share", "in-*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
 	}
 }
 

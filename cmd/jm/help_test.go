@@ -38,3 +38,11 @@ func TestUnknownCommandSuggestsTheNearest(t *testing.T) {
 		}
 	}
 }
+
+func TestHelpListsTheFlagsOfCommandsThatDelete(t *testing.T) {
+	for _, c := range []string{"run", "clean"} {
+		if !parsesFlags[c] {
+			t.Errorf("jm %s -h does not explain its flags", c)
+		}
+	}
+}

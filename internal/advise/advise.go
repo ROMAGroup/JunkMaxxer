@@ -221,7 +221,7 @@ func Pack(home string, t lab.Target, include []string) (Context, error) {
 		c.History = append(c.History, Past{
 			Label: r.Variant.Label, Kind: kind, Env: r.Variant.Env, Verdict: r.Decision.Verdict,
 			DeltaPct: round1(r.Decision.DeltaPct), LowPct: round1(r.Decision.LowPct), HighPct: round1(r.Decision.HighPct),
-			By: r.Variant.By, Reason: clip(r.Reason, 200),
+			By: r.Variant.By, Reason: clip(Redact(r.Reason), 200),
 		})
 	}
 	if c.Code, err = Scan(t.Dir, include); err != nil {
@@ -230,6 +230,10 @@ func Pack(home string, t lab.Target, include []string) (Context, error) {
 	// The workload's command line and the settings tried on it can hold a credential too.
 	for _, args := range [][]string{c.Target.Run, c.Target.Build, c.Target.Check} {
 		redactArgs(args)
+	}
+	for i := range c.History {
+		c.History[i].Env = slices.Clone(c.History[i].Env)
+		redactArgs(c.History[i].Env)
 	}
 	eachString(reflect.ValueOf(&c.History).Elem(), Redact)
 	eachString(reflect.ValueOf(&c.Profile).Elem(), Redact)
