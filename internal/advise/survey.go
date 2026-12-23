@@ -318,7 +318,6 @@ var (
 	// Names of a language model's tokens and of a parser's: settings that advice depends on.
 	// Whole words and the plural only: ADMIN_TOKEN and NEW_RELIC_TOKEN are secrets.
 	reCountedToken = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:(?:max|min|num|n|new|total|input|output|prompt|completion|context)[_-]?)+tokens(?:$|[^a-z0-9])|tokenizers?(?:$|[^a-z0-9])|token[_-]?(?:len|length|count|limit|size|type)s?(?:$|[^a-z0-9])`)
-	rePort         = regexp.MustCompile(`^://[^/\s:@]*:[0-9]+/`)
 	reSecretName   = regexp.MustCompile(`(?i)` + secretWord)
 	// Who wrote a program is not needed to make it faster, and it is a person's name and address.
 	rePerson = regexp.MustCompile(`(?im)^(\s*["']?(?:authors?|maintainers?|contributors?|email|owner)["']?\s*[:=]\s*)(.+)$`)
@@ -358,12 +357,9 @@ func Redact(s string) string {
 	for _, re := range []*regexp.Regexp{reSecretQuoted, reSecretBare, reSecretLine, reSecretTight, reSecretWord} {
 		s = hideValues(re, s)
 	}
-	s = reURLUser.ReplaceAllStringFunc(s, func(u string) string {
-		if rePort.MatchString(u) {
-			return u // host:8080/@name is a path
-		}
-		return "://[redacted]@"
-	})
+	// To the last @ of the word, across several addresses in a list. A port with an @ later in the
+	// path is lost too: it cannot be told from a password.
+	s = reURLUser.ReplaceAllString(s, "${1}[redacted]@")
 	s = reKnownKey.ReplaceAllString(s, "[redacted]")
 	s = reEmail.ReplaceAllString(s, "[email]")
 	return s
