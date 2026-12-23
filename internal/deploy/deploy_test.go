@@ -546,6 +546,9 @@ func TestFailuresReachBothScreens(t *testing.T) {
 	if err := b.target.Join(); err == nil || !strings.Contains(err.Error(), "no JunkMaxxer for plan9-mips") {
 		t.Errorf("device: %v", err)
 	}
+	if err := <-b.ended; err == nil { // it still writes this device's record
+		t.Error("host: no error")
+	}
 }
 
 func TestAServiceThatStaysOldIsReported(t *testing.T) {

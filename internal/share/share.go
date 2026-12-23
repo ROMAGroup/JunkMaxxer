@@ -183,7 +183,7 @@ func change(led ledger, fn func(es []Entry, now time.Time) []Entry) error {
 		return err
 	}
 	if len(es) == 0 && led.name != "" { // the command it belongs to may have ended before
-		if err := os.Remove(led.path()); !errors.Is(err, fs.ErrNotExist) {
+		if err := store.Patiently(func() error { return os.Remove(led.path()) }); !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
 		return nil

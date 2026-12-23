@@ -122,3 +122,22 @@ func TestDownloadsThatStallAreBounded(t *testing.T) {
 		t.Errorf("%d downloads at once, want %d", served, maxDownloads)
 	}
 }
+
+func TestAFinishedDownloadMakesRoom(t *testing.T) {
+	b := newBench(t, []byte("payload"))
+	c := http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	for i := range 3 * maxDownloads {
+		var err error
+		for range 20 { // the place is free a moment after the client is done
+			var r *http.Response
+			if r, err = c.Get("http://" + b.addr + "/bin/linux-arm64"); err == nil {
+				r.Body.Close()
+				break
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		if err != nil {
+			t.Fatalf("download %d: %v", i+1, err)
+		}
+	}
+}

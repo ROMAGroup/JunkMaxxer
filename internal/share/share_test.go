@@ -320,3 +320,19 @@ func TestABeatFromTheFutureIsNoHolder(t *testing.T) {
 		t.Errorf("%v", got)
 	}
 }
+
+func TestAReaderDoesNotKeepAFinishedInnerCommandInTheLedger(t *testing.T) {
+	home := quick(t, time.Hour, time.Minute)
+	outer := get(t, home, ask(4, 0))
+	t.Setenv(EnvVar, outer.Env()[0][len(EnvVar)+1:])
+	in := get(t, home, ask(4, 0))
+	f, err := os.Open(in.in.path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { time.Sleep(100 * time.Millisecond); f.Close() }()
+	in.Release()
+	if es, err := in.in.list(); err != nil || len(es) != 0 {
+		t.Errorf("still in the ledger: %+v %v", es, err)
+	}
+}

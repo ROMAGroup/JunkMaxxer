@@ -313,10 +313,11 @@ var (
 	reSecretTight = regexp.MustCompile(`(?i)([a-z0-9_-]*` + secretWord + `[a-z0-9_.-]*=)([^\s"'(){}\[\],;=][^\s"'(){}\[\],;]{3,})(\s|[,;"']|$)`)
 	reSecretWord  = regexp.MustCompile(`(?im)(^\s*(?:ENV|ARG|SET)\s+[a-z0-9_]*` + secretWord + `[a-z0-9_]*\s+|(?:^|\s)--?[a-z0-9_-]*` + secretWord + `[a-z0-9_-]*\s+)([^\s-]\S{3,})()`)
 	reBearer      = regexp.MustCompile(`(?i)(bearer\s+|authorization["']?\s*[:=]\s*["']?basic\s+)[A-Za-z0-9._~+/=-]{8,}`)
-	reURLUser     = regexp.MustCompile(`(://)[^/\s:@]*:[^/\s@]+@`)
+	reURLUser     = regexp.MustCompile(`(://)[^/\s:@]*:[^\s"'<>]+@`)
 	reKnownKey    = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})`)
 	// Names of a language model's tokens and of a parser's: settings that advice depends on.
-	reCountedToken = regexp.MustCompile(`(?i)(?:max|min|num|new|total|input|output|prompt|context)[a-z0-9_-]*tokens?|tokeniz[a-z]*|token[_-]?(?:len|length|count|limit|size|type)`)
+	// Whole words and the plural only: ADMIN_TOKEN and NEW_RELIC_TOKEN are secrets.
+	reCountedToken = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:(?:max|min|num|n|new|total|input|output|prompt|completion|context)[_-]?)+tokens|tokeniz[a-z]*|token[_-]?(?:len|length|count|limit|size|type)`)
 	reSecretName   = regexp.MustCompile(`(?i)` + secretWord)
 	// Who wrote a program is not needed to make it faster, and it is a person's name and address.
 	rePerson = regexp.MustCompile(`(?im)^(\s*["']?(?:authors?|maintainers?|contributors?|email|owner)["']?\s*[:=]\s*)(.+)$`)
@@ -364,7 +365,8 @@ func Redact(s string) string {
 
 var (
 	reSecretFlag = regexp.MustCompile(`(?i)^--?[a-z0-9_.-]*` + secretWord + `[a-z0-9_.-]*$`)
-	reSecretArg  = regexp.MustCompile(`(?is)^([a-z0-9_./-]*` + secretWord + `[a-z0-9_.-]*\s*[=:]\s*)(.+)$`)
+	reUserArg    = regexp.MustCompile(`^(?:-u|--user=)[^:=]*:.`)
+	reSecretArg  = regexp.MustCompile(`(?is)^([a-z0-9_./=:-]*` + secretWord + `[a-z0-9_.-]*\s*[=:]\s*)(.+)$`)
 )
 
 // redactArgs redacts a command line, or a list of settings, in place. Here it is known where a
@@ -376,6 +378,8 @@ func redactArgs(args []string) {
 		switch {
 		case reSecretFlag.MatchString(was) && isSecretName(was) && !strings.HasPrefix(a, "--"),
 			(was == "-u" || was == "--user") && strings.Contains(a, ":"):
+			args[i] = "[redacted]"
+		case reUserArg.MatchString(a):
 			args[i] = "[redacted]"
 		case m != nil && isSecretName(m[1]):
 			args[i] = m[1] + "[redacted]"
