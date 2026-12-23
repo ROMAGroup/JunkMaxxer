@@ -20,6 +20,7 @@ import (
 
 	"junkmaxxer/internal/anticheat"
 	"junkmaxxer/internal/exam"
+	"junkmaxxer/internal/proc"
 	"junkmaxxer/internal/seal"
 	"junkmaxxer/internal/sizeguard"
 	"junkmaxxer/internal/store"
@@ -321,23 +322,15 @@ func runOnce(dir string, argv []string, seed, marker string, timeout time.Durati
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Env = gradeEnv(seed)
-	cmd.Stdout = out
-	cmd.Stderr = out
-	cmd.WaitDelay = 5 * time.Second
 
-	start := time.Now()
-	runErr := cmd.Run()
-	res := RunResult{Seconds: time.Since(start).Seconds(), Completed: out.seen}
+	t, runErr := proc.Time(ctx, cmd, out)
+	res := RunResult{Seconds: t.Wall.Seconds(), Completed: out.seen}
 	var exitErr *exec.ExitError
 	switch {
-	case ctx.Err() == context.DeadlineExceeded:
+	case t.TimedOut:
 		res.TimedOut, res.ExitCode = true, -1
 	case errors.As(runErr, &exitErr):
 		res.ExitCode = exitErr.ExitCode()
-	case errors.Is(runErr, exec.ErrWaitDelay) && cmd.ProcessState != nil:
-		// The command exited, but a child it left behind kept the output pipe open. The command's
-		// own exit status is still the result.
-		res.ExitCode = cmd.ProcessState.ExitCode()
 	case runErr != nil:
 		res.ExitCode = -1
 	}

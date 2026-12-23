@@ -22,6 +22,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"time"
+
+	"junkmaxxer/internal/proc"
 )
 
 // DefaultLogCap bounds the log file so runaway output can't fill a small disk.
@@ -55,10 +57,6 @@ type Result struct {
 	LogTruncated bool      `json:"log_truncated,omitempty"`
 	Tail         []string  `json:"tail"`
 }
-
-// leftDelay is how long a child that a command left behind may keep the output open before Run
-// stops reading it.
-const leftDelay = 5 * time.Second
 
 // Run executes argv and measures it. A non-zero exit is reported in Result, not as an error; the
 // error is for failures to start or to write the log.
@@ -95,38 +93,13 @@ func Run(argv []string, opt Options) (Result, error) {
 	cmd.Env = append(os.Environ(), opt.Env...)
 	cmd.Stdin = nil
 	sink := &sink{file: f, left: opt.LogCap, tail: newTail(opt.TailLines), echo: opt.Echo}
-	// A pipe of our own, not one that exec copies: Wait then returns when the command exits, not
-	// when the last child it left behind lets go of the output, and the wall time is the command's.
-	pr, pw, err := os.Pipe()
-	if err != nil {
-		return Result{}, err
-	}
-	cmd.Stdout, cmd.Stderr = pw, pw
-
 	dir := opt.Dir
 	if dir == "" {
 		dir, _ = os.Getwd()
 	}
-	res := Result{Argv: argv, Dir: dir, LogPath: opt.LogPath, Start: time.Now()}
-	runErr := cmd.Start()
-	pw.Close()
-	copied := make(chan struct{})
-	go func() {
-		io.Copy(sink, pr)
-		close(copied)
-	}()
-	if runErr == nil {
-		runErr = cmd.Wait()
-	}
-	res.WallSec = time.Since(res.Start).Seconds()
-	timedOut := ctx.Err() == context.DeadlineExceeded // later, the command had already ended
-	select {
-	case <-copied:
-	case <-time.After(leftDelay):
-		res.LeftChildren = !timedOut
-	}
-	pr.Close()
-	<-copied
+	t, runErr := proc.Time(ctx, cmd, sink)
+	res := Result{Argv: argv, Dir: dir, LogPath: opt.LogPath, Start: t.Start, WallSec: t.Wall.Seconds(),
+		LeftChildren: t.LeftChildren}
 	if cmd.ProcessState != nil {
 		res.UserSec = cmd.ProcessState.UserTime().Seconds()
 		res.SysSec = cmd.ProcessState.SystemTime().Seconds()
@@ -139,7 +112,7 @@ func Run(argv []string, opt Options) (Result, error) {
 	res.Tail = sink.tail.lines()
 	var exitErr *exec.ExitError
 	switch {
-	case timedOut:
+	case t.TimedOut:
 		res.TimedOut, res.ExitCode = true, -1
 	case errors.As(runErr, &exitErr):
 		// non-zero exit: reported in ExitCode
