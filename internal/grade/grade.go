@@ -312,13 +312,13 @@ func runOnce(dir string, argv []string, seed, marker string, timeout time.Durati
 		return RunResult{}, err
 	}
 	defer logFile.Close()
-	out := &capWriter{w: logFile, left: logCap}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	out := &capWriter{w: logFile, left: logCap, over: ctx.Done()}
 	if marker != "" {
 		out.want = []byte(marker + ":" + seed)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Env = gradeEnv(seed)
@@ -340,17 +340,25 @@ func runOnce(dir string, argv []string, seed, marker string, timeout time.Durati
 // capWriter keeps operator logs bounded so a noisy test cannot fill the disk.
 //
 // When want is set, it also watches the whole stream for that byte string, including output past
-// the log cap and matches split across two writes.
+// the log cap and matches split across two writes, until over is closed: a child that outlives the
+// command must not finish its work after the deadline.
 type capWriter struct {
 	w     io.Writer
 	left  int64
+	over  <-chan struct{}
 	want  []byte
 	carry []byte
 	seen  bool
 }
 
 func (c *capWriter) Write(p []byte) (int, error) {
-	if len(c.want) > 0 && !c.seen {
+	inTime := true
+	select {
+	case <-c.over:
+		inTime = false
+	default:
+	}
+	if len(c.want) > 0 && !c.seen && inTime {
 		buf := append(c.carry, p...)
 		c.seen = bytes.Contains(buf, c.want)
 		c.carry = append(c.carry[:0], buf[max(len(buf)-(len(c.want)-1), 0):]...)

@@ -39,11 +39,23 @@ func TestAChildLeftBehindIsNeitherTimedNorATimeout(t *testing.T) {
 		t.Run(hold, func(t *testing.T) {
 			t.Parallel()
 			var log bytes.Buffer
-			r, err := Run(t.TempDir(), []string{exe}, []string{"PROC_TEST_CHILD=" + hold}, 2*time.Second, &log, 100)
+			r, err := Run("", []string{exe}, []string{"PROC_TEST_CHILD=" + hold}, 2*time.Second, &log, 100)
 			if err != nil || r.TimedOut || r.ExitCode != 3 || r.Seconds > 1.5 || log.String() != "printed\n" {
 				t.Fatalf("%+v %v, log %q", r, err, log.String())
 			}
 		})
+	}
+}
+
+func TestACommandPastItsDeadlineIsATimeout(t *testing.T) {
+	t.Parallel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := Run("", []string{exe}, []string{"PROC_TEST_HOLD=20s"}, time.Second, &bytes.Buffer{}, 1)
+	if err != nil || !r.TimedOut || r.ExitCode != -1 || r.Seconds > 10 {
+		t.Fatalf("%+v %v", r, err)
 	}
 }
 
