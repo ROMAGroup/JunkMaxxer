@@ -194,4 +194,8 @@ func TestAReceiptIsForTheRepositoryItNames(t *testing.T) {
 	if text, err := verify("-dir", real, receipt); err == nil || strings.Contains(text, "genuine") || !strings.Contains(err.Error(), "not for") {
 		t.Errorf("a receipt for another repository was accepted: %v\n%s", err, text)
 	}
+	// After the receipt, -dir is no longer an option. It must not be dropped without a word.
+	if text, err := verify(receipt, "-dir", real); err == nil || strings.Contains(text, "genuine") {
+		t.Errorf("the repository asked about was ignored: %v\n%s", err, text)
+	}
 }

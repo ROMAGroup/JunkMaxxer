@@ -42,6 +42,52 @@ func TestTokenIsStaleOnceTheAreaChanged(t *testing.T) {
 	}
 }
 
+// The same for a finished task's scratch folder, whose own time doesn't change when a file in it is
+// rewritten.
+func TestScratchTokenIsStaleOnceAFileChanged(t *testing.T) {
+	now := time.Now()
+	old := now.Add(-48 * time.Hour)
+	for _, name := range []string{"data.bin", "meta.json"} { // no name is special in a scratch folder
+		tasks := t.TempDir()
+		scratch := filepath.Join(tasks, "task", "scratch")
+		data := filepath.Join(scratch, name)
+		if err := os.MkdirAll(scratch, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		write := func(text string, at time.Time) {
+			t.Helper()
+			if err := os.WriteFile(data, []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, p := range []string{data, scratch} { // the folder keeps its old time throughout
+				when := at
+				if p == scratch {
+					when = old
+				}
+				if err := os.Chtimes(p, when, when); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		write("reviewed", old)
+		o := Options{Root: t.TempDir(), Tasks: tasks, Scratch: true, Now: now}
+		p, err := Build(o)
+		if err != nil || len(p.Items) != 1 {
+			t.Fatalf("%+v, %v", p, err)
+		}
+		write("replaced", now)
+		if _, err := Apply(o, p.Token); err == nil || !exists(data) {
+			t.Errorf("%s: work done after the review was removed: %v", name, err)
+		}
+		if p, err = Build(o); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Apply(o, p.Token); err != nil || exists(data) {
+			t.Errorf("%s: a new review is enough: %v", name, err)
+		}
+	}
+}
+
 func TestTokenBelongsToOneFolder(t *testing.T) {
 	now := time.Now()
 	old := now.Add(-48 * time.Hour)

@@ -82,6 +82,10 @@ func Path(home string) string { return filepath.Join(home, File) }
 func Load(home string) (Policy, error) {
 	b, err := os.ReadFile(Path(home))
 	if errors.Is(err, fs.ErrNotExist) {
+		if _, lerr := os.Lstat(Path(home)); !errors.Is(lerr, fs.ErrNotExist) {
+			// A link whose target is gone: a policy was set up, and can't be read now.
+			return Policy{}, err
+		}
 		return Policy{}, fmt.Errorf("%w at %s; create it with this machine's budgets (jm policy example shows the format)", ErrMissing, Path(home))
 	}
 	if err != nil {

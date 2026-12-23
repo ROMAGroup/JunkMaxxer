@@ -84,7 +84,7 @@ func List(root string) ([]Entry, error) {
 		}
 		// "Last used" is the newest change anywhere in the area, not just its creation time, so
 		// -older-than never selects an area that is in active use.
-		size, newest, _ := measure(p)
+		size, newest, _ := measure(p, filepath.Join(p, "meta.json"))
 		if newest.After(m.LastUsed) {
 			m.LastUsed = newest.UTC()
 		}
@@ -237,8 +237,11 @@ func scratchItems(o Options) ([]Item, []string, error) {
 			protected = append(protected, scratch)
 			continue
 		}
-		size, _ := dirSize(scratch)
-		items = append(items, Item{Kind: "scratch", Name: d.Name(), Path: scratch, Bytes: size, Last: fi.ModTime()})
+		size, newest, _ := measure(scratch, "")
+		if fi.ModTime().After(newest) { // empty, or something in it was removed since
+			newest = fi.ModTime()
+		}
+		items = append(items, Item{Kind: "scratch", Name: d.Name(), Path: scratch, Bytes: size, Last: newest})
 	}
 	return items, protected, nil
 }
@@ -309,17 +312,17 @@ func CheckRoot(home, root string, protect []string) error {
 	return nil
 }
 
-// measure returns an area's size and the newest modification time inside it. The area's own
-// folder and meta.json are left out of the time, so marking an area doesn't count as using it.
-func measure(dir string) (int64, time.Time, error) {
+// measure returns a folder's size and the newest modification time inside it. The folder itself
+// and the file named by skip are left out of the time: writing an area's meta.json, as marking it
+// does, doesn't count as using the area.
+func measure(dir, skip string) (int64, time.Time, error) {
 	var total int64
 	var newest time.Time
-	meta := filepath.Join(dir, "meta.json")
 	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
-		if p == dir || p == meta {
+		if p == dir || p == skip {
 			return nil
 		}
 		info, err := d.Info()
@@ -335,23 +338,4 @@ func measure(dir string) (int64, time.Time, error) {
 		return nil
 	})
 	return total, newest, err
-}
-
-func dirSize(dir string) (int64, error) {
-	var total int64
-	err := filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() || !d.Type().IsRegular() {
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil {
-			return err
-		}
-		total += info.Size()
-		return nil
-	})
-	return total, err
 }

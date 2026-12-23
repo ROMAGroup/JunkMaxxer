@@ -129,7 +129,7 @@ func agentTaskTools() []tool {
 				"from":  prop("string", "your agent name"),
 				"to":    prop("string", "recipient agent name, or \"*\""),
 				"topic": prop("string", "short topic"),
-				"body":  prop("string", "message text (up to 16 KB)"),
+				"body":  prop("string", "message text (up to 16 KB with the topic)"),
 			}, "from", "to", "body"),
 			run: runMsgSend,
 		},

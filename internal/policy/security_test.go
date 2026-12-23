@@ -37,4 +37,11 @@ func TestProtectedPathsOfAnUnreadablePolicyAreAnError(t *testing.T) {
 	if _, err := ProtectedPaths(home); err == nil {
 		t.Fatal("a damaged policy may list folders that must not be touched")
 	}
+	os.Remove(Path(home))
+	if err := os.Symlink(filepath.Join(keep, "gone.json"), Path(home)); err != nil {
+		t.Skip("symlinks not available here:", err)
+	}
+	if got, err := ProtectedPaths(home); err == nil {
+		t.Fatalf("a link to a policy that is gone reads as %v", got)
+	}
 }

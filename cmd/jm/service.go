@@ -628,6 +628,9 @@ func cmdCheck(args []string) error {
 		return nil
 	case "verify":
 		path := fs.Arg(0)
+		if fs.NArg() > 1 {
+			return fmt.Errorf("one receipt at a time: %q was not read (-dir goes before the receipt)", fs.Args()[1:])
+		}
 		if path == "" {
 			if path, err = gate.Latest(home, *dir); err != nil {
 				return err

@@ -236,4 +236,20 @@ func TestErrorsDoNotSayWhereTheHomeIs(t *testing.T) {
 		t.Fatal(err)
 	}
 	try("damaged policy")
+	// Reached through a link, the home has two names, and an error may use either.
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(home, link); err != nil {
+		t.Skip("symlinks not available here:", err)
+	}
+	t.Setenv("JM_HOME", link)
+	try("a linked home")
+	real, err := filepath.EvalSymlinks(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{link, real} {
+		if text := withoutHome("open " + filepath.Join(name, "keys") + ": denied"); strings.Contains(text, name) {
+			t.Error(text)
+		}
+	}
 }

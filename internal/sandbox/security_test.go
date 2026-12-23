@@ -43,6 +43,14 @@ func TestNoContainerWithoutItsDeclaredCap(t *testing.T) {
 	if s, err := Open(home); err != nil || s.Config.MemoryMB != 512 {
 		t.Fatalf("a cap of its own needs no policy: %+v, %v", s.Config, err)
 	}
+	// No policy at all declares no cap, which is a normal way to start.
+	fresh := t.TempDir()
+	if err := Save(fresh, Config{Mode: ModeContainer, Image: "img"}); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := Open(fresh); err != nil || s.Config.MemoryMB != 0 {
+		t.Fatalf("%+v, %v", s.Config, err)
+	}
 }
 
 // DOCKER_HOST may put the engine's socket anywhere; a folder that holds it is the engine.
