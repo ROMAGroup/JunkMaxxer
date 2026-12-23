@@ -162,3 +162,17 @@ func TestServiceThrottleScalesDerivedJobsButNotExplicitOnes(t *testing.T) {
 		t.Fatal("a profile's job count is scaled while the machine is slow")
 	}
 }
+
+// What other commands left of the RAM budget lowers the count and never raises it, and the
+// environment the tools read must say the lowered number.
+func TestShareLowersTheJobs(t *testing.T) {
+	low := Build(nil, nil, Options{Jobs: 4, Measured: true, ShareJobs: 2}, nil)
+	if low.Jobs != 2 || len(low.Notes) == 0 || !strings.Contains(strings.Join(low.Env(), "\n"), "MAKEFLAGS=-j2") {
+		t.Errorf("%d jobs, notes %q, env %q", low.Jobs, low.Notes, low.Env())
+	}
+	for _, n := range []int{0, 4, 9} {
+		if p := Build(nil, nil, Options{Jobs: 4, Measured: true, ShareJobs: n}, nil); p.Jobs != 4 {
+			t.Errorf("share %d gave %d jobs, want 4", n, p.Jobs)
+		}
+	}
+}

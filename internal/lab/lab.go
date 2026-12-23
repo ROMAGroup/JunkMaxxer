@@ -84,6 +84,14 @@ func (t Target) Plan() stats.Plan {
 
 var ignoreDirs = []string{".git", ".lake", "node_modules", "target", "bin", "dist", ".venv", "__pycache__"}
 
+// IgnoredDir reports whether a folder of this name is left out when a program's tree is walked:
+// version-control data, dependency trees and build output, which are not the program's source.
+func IgnoredDir(name string) bool { return slices.Contains(ignoreDirs, name) }
+
+// TargetDir is where a target's records are kept under the home (its definition, profile,
+// experiments and advice).
+func TargetDir(home, name string) (string, error) { return dir(home, name) }
+
 func dir(home, name string) (string, error) {
 	if !store.ValidName(name) {
 		return "", fmt.Errorf("invalid target name %q (letters, digits, _ and -)", name)
@@ -624,6 +632,13 @@ type Profile struct {
 var oneThread = []string{"GOMAXPROCS=1", "OMP_NUM_THREADS=1", "OPENBLAS_NUM_THREADS=1", "MKL_NUM_THREADS=1",
 	"RAYON_NUM_THREADS=1", "TOKIO_WORKER_THREADS=1", "UV_THREADPOOL_SIZE=1", "NUMEXPR_NUM_THREADS=1",
 	"GOFLAGS=-p=1", "MAKEFLAGS=-j1", "CARGO_BUILD_JOBS=1"}
+
+// OneThreadEnv returns the settings a profile uses for its one-thread runs.
+func OneThreadEnv() []string { return slices.Clone(oneThread) }
+
+// Kinds is every kind of inefficiency Diagnose can report. Code that keeps a rule per kind (see
+// internal/advise) is tested against this list, and Diagnose is tested to emit nothing outside it.
+var Kinds = []string{"too-short", "cold-start", "noisy", "waiting", "oversubscribed", "single-threaded", "chatty-output"}
 
 // ProfileTarget runs the workload about seven times and lists what it wastes.
 func (l Lab) ProfileTarget(t Target) (Profile, error) {

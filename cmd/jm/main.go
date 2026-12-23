@@ -31,13 +31,36 @@ Start here
   jm directive [-json]                        the directive (set in stone) and its rules
   jm policy init -ram-mb N -scratch-gb N      declare this machine's budgets (also: show, set, example)
   jm report [-html | -agent | -json]          one view of this machine: dashboard, a web page, or a compact form for a model
+  jm ui [-section NAME] [-lines]              the same view to walk through with keys; ? in it lists them
   jm context                                  everything an agent needs: directive, policy, device, how to work here
+
+Put JunkMaxxer on another device (this computer does the work, the slow one only receives)
+  jm deploy [-lan] [-ram-gb N] [-keep]        over a cable between the two (or -lan: your network); prints what to type there
+  jm deploy kit -dir E:\ [-platforms ...]     onto a USB stick, for a device without a network
+  jm deploy ssh user@address [-ram-gb N]      to a device that already accepts ssh
+  jm join ADDRESS CODE                        on the other device: receive, check, install, set up (again without a code: update)
+  jm join ADDRESS CODE -allow-remote          the same, and let this computer work there from now on
+  jm join -remove [-apply]                    on the other device: uninstall
+  jm devices [-json]                          the devices installed from here, their state and reports
+
+Work on that device from here (it must have been allowed there)
+  jm remote run DEVICE [-dir D] [-timeout SEC] [-script FILE] -- <cmd> ...
+                                              run a command there; its output and exit code come back ({} is the script)
+  jm remote get DEVICE FILE [LOCAL]           fetch a file (without LOCAL: print it)
+  jm remote put DEVICE LOCAL FILE [-over]     send a file; the one it replaces is kept
+  jm remote edit DEVICE FILE -old A -new B    change text in a file (-old-file, -new-file, -all); the old version is kept
+  jm remote ls DEVICE [DIR] | ping DEVICE     look around; is it there?
+  jm remote undo DEVICE [CHANGE]              put back what the latest (or that) change replaced
+  jm remote log DEVICE [-n N]                 what was done there; on the device itself: jm remote log
+  jm remote update DEVICE                     give it this computer's version of JunkMaxxer
+  jm remote allow | off | status              on the device: permit it, end it, look
 
 Always on
   jm on | jm off                              the master switch: off idles everything, the agent included
-  jm daemon install [-apply]                  start the background service at sign-in (also: start, stop, status, log, once)
-  jm agent on|off|status|test|set ...         the agent's own switch; -provider subscription (a signed-in CLI) or api (a key)
+  jm daemon install [-apply]                  start the background service at sign-in (also: start, stop, status, log, once, update)
+  jm agent on|off|status|test|set ...         the agent's own switch; set -provider subscription | api | command | http, or -harness NAME
   jm evolve list|verify|auto on|off|canary    what the service found and changed; the canary command judges changes
+  jm check proofs                             only the Lean proofs and their match with the Go code: the fast first pass
   jm check [-strict] | seal | verify          vet + tests + proofs together, cheat-resistant, with a signed receipt
 
 Optimize a program for this hardware
@@ -45,6 +68,8 @@ Optimize a program for this hardware
   jm lab profile N                            a few runs; lists its inefficiencies here, with mechanisms and what to try
   jm lab try N -label L [-dir COPY] [-env K=V]  judge one change against the baseline in as few runs as an honest answer needs
   jm lab plan N | history N | list            queue hypotheses for other agents; past verdicts (signed)
+  jm advise N [-explore] [-rules] [-try K]    what to change: in the program for every user, and on this machine only
+  jm advise N -context                        exactly what an agent is given about the program (measurements, history, code survey)
 
 Keep the judged away from the judge
   jm judge set -mode container -image I       run judged code (checks, lab runs) in a container; -mode none runs it directly
@@ -57,13 +82,14 @@ Run builds and tests
   jm tune -name N -- <cmd> ...                find the job count this workload really wants; then -profile N
   jm bench -name N [-label L] [-n 3] -- <cmd> measure a workload into a before/after ledger
   jm bench show N | jm bench list             compare labels (median wall time, noise)
-                                              exec, env and bench take: -jobs -per-job-mb -profile -lean
+                                              exec, env and bench take: -jobs -per-job-mb -profile -lean; exec: -wait
 
 Measure the machine
   jm probe [-dir D]                           quick numbers: CPU scaling, memory latency, disk write/fsync
   jm hwtest [-scale S] [-allow-pressure]      the full hardware test; prints its plan, runs only with -run
   jm cache [-all]                             caches that take up RAM: which to leave, keep, shorten or evict
   jm cache stop [-dir D] [-confirm T] <name>  evict an idle resident cache via its tool's own stop (dry-run first)
+  jm share [-json]                            the commands that hold or wait for a part of the RAM budget now
   jm status                                   policy budgets and safe parallel job count
   jm size [-max-mb N] [-max-file-mb N] [dir]  size scan against budgets (exit 1 if over)
 
@@ -83,10 +109,11 @@ Graded runs (operator)
 
   jm mcp [-role agent|operator]               MCP server over stdio
   jm version
+  jm help [command]                           this list, or one command's lines and flags (also: jm <command> -h)
 `
 
-func main() {
-	cmds := map[string]func([]string) error{
+func commands() map[string]func([]string) error {
+	return map[string]func([]string) error{
 		"directive": cmdDirective,
 		"env":       cmdEnv,
 		"exec":      cmdExec,
@@ -101,6 +128,7 @@ func main() {
 		"context":       cmdContext,
 		"policy":        cmdPolicy,
 		"status":        cmdStatus,
+		"share":         cmdShare,
 		"size":          cmdSize,
 		"prepare":       cmdPrepare,
 		"grade":         cmdGrade,
@@ -119,16 +147,47 @@ func main() {
 		"evolve":        cmdEvolve,
 		"check":         cmdCheck,
 		"lab":           cmdLab,
+		"advise":        cmdAdvise,
 		"setup":         cmdSetup,
 		"report":        cmdReport,
+		"ui":            cmdUI,
 		"judge":         cmdJudge,
 		"box":           cmdBox,
+		"deploy":        cmdDeploy,
+		"join":          cmdJoin,
+		"devices":       cmdDevices,
+		"remote":        cmdRemote,
 	}
-	if len(os.Args) < 2 || cmds[os.Args[1]] == nil {
+}
+
+func main() {
+	if len(os.Args) < 2 {
 		fmt.Fprint(os.Stderr, usage)
 		os.Exit(2)
 	}
-	if err := cmds[os.Args[1]](os.Args[2:]); err != nil {
+	cmds, name, args := commands(), os.Args[1], os.Args[2:]
+	if isHelp(name) {
+		if len(args) == 0 {
+			fmt.Print(usage) // asked for, so not an error
+			return
+		}
+		name, args = args[0], []string{"-h"}
+	}
+	run := cmds[name]
+	if run == nil {
+		fmt.Fprintln(os.Stderr, unknownCommand(name, cmds))
+		os.Exit(2)
+	}
+	if len(args) == 1 && args[0] != "help" && isHelp(args[0]) {
+		fmt.Print(usageFor(name))
+		if !parsesFlags[name] {
+			return // running it would ignore the -h
+		}
+	}
+	if err := run(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return // the flags were asked for and have been printed
+		}
 		var code exitCode
 		if errors.As(err, &code) {
 			os.Exit(int(code)) // the governed command's own status; its output was already shown

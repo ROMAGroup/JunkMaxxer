@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"junkmaxxer/internal/control"
 	"junkmaxxer/internal/evolve"
 	"junkmaxxer/internal/policy"
+	"junkmaxxer/internal/share"
 	"junkmaxxer/internal/watch"
 )
 
@@ -255,5 +257,50 @@ func TestDamagedControlFileMeansOff(t *testing.T) {
 	s, _ := ReadStatus(w.home)
 	if s.Cycles != 1 {
 		t.Fatalf("cycles = %d: after the file was damaged no further cycle may run", s.Cycles)
+	}
+}
+
+// The canary measures nothing beside other work, and waiting for room does not hold up a stop.
+func TestTheCanaryWaitsForRoomButNotForEver(t *testing.T) {
+	t.Setenv(share.EnvVar, "")
+	w := newWorld(t)
+	w.policy()
+	holder, err := share.Acquire(context.Background(), w.home, share.Ask{What: "t", Want: 1, PerJobMB: 8191, BudgetMB: 8191})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Release()
+	was := canaryWait
+	defer func() { canaryWait = was }()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := control.Canary{Argv: []string{exe, "-test.run=^$"}, Runs: 1}
+	canaryWait = 50 * time.Millisecond
+	if _, ok := canary(w.home, c)(); ok {
+		t.Error("it measured beside other work")
+	}
+	canaryWait = time.Hour
+	if err := os.MkdirAll(Dir(w.home), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan struct{})
+	go func() { defer close(ended); canary(w.home, c)() }()
+	if err := os.WriteFile(stopPath(w.home), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ended:
+	case <-time.After(20 * time.Second):
+		t.Fatal("a stop request does not end the wait")
+	}
+	WithdrawStop(w.home)
+	if _, err := os.Stat(stopPath(w.home)); err == nil {
+		t.Error("the request is still there")
+	}
+	holder.Release()
+	if ms, ok := canary(w.home, c)(); !ok || len(ms) != 1 {
+		t.Errorf("with room it measures: %v %v", ms, ok)
 	}
 }

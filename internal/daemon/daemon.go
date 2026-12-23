@@ -23,9 +23,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"syscall"
 	"time"
 
 	"junkmaxxer/internal/agent"
@@ -35,6 +37,7 @@ import (
 	"junkmaxxer/internal/meter"
 	"junkmaxxer/internal/policy"
 	"junkmaxxer/internal/rules"
+	"junkmaxxer/internal/share"
 	"junkmaxxer/internal/store"
 	"junkmaxxer/internal/watch"
 )
@@ -114,6 +117,33 @@ func RequestStop(home string, now time.Time) (bool, error) {
 	return true, store.WriteFileAtomic(stopPath(home), []byte(s.Token+"\n"), 0o600)
 }
 
+// WithdrawStop takes back a request that the service has not acted on yet.
+func WithdrawStop(home string) {
+	_ = store.Patiently(func() error { return os.Remove(stopPath(home)) })
+}
+
+// untilStopped is a context that ends when the service is asked to stop, by a signal or by
+// RequestStop, so that a long wait does not hold that up.
+func untilStopped(home string) (context.Context, context.CancelFunc) {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	look := func() {
+		if _, err := os.Stat(stopPath(home)); err == nil {
+			cancel()
+		}
+	}
+	look() // a request that is there already counts even when there is room at once
+	go func() {
+		for ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+			case <-time.After(200 * time.Millisecond):
+				look()
+			}
+		}
+	}()
+	return ctx, cancel
+}
+
 // Deps are the service's connections to the outside, replaceable in tests.
 type Deps struct {
 	Now      func() time.Time
@@ -141,6 +171,9 @@ func Real(log io.Writer) Deps {
 	}
 }
 
+// canaryWait is how long the canary waits for the machine to have room for it.
+var canaryWait = 10 * time.Minute
+
 // canary times the operator's benchmark command the way jm exec would run it (governed), and
 // returns every run's time in milliseconds. Any failing run makes the measurement fail.
 func canary(home string, c control.Canary) func() ([]float64, bool) {
@@ -153,7 +186,26 @@ func canary(home string, c control.Canary) func() ([]float64, bool) {
 		if perr == nil {
 			pol = &p
 		}
-		env := govern.Build(pol, perr, govern.Options{PerJobMB: govern.DefaultPerJobMB}, os.Environ()).Env()
+		plan := govern.Build(pol, perr, govern.Options{PerJobMB: govern.DefaultPerJobMB}, os.Environ())
+		env := plan.Env()
+		if pol != nil {
+			ctx, cancel := untilStopped(home)
+			l, err := share.Acquire(ctx, home, share.Ask{What: "canary", Want: plan.Jobs, Least: plan.Jobs,
+				PerJobMB: plan.PerJobMB, BudgetMB: pol.JobRAMMB(), Wait: canaryWait})
+			stopped := ctx.Err() != nil
+			cancel()
+			if stopped {
+				l.Release()
+				return nil, false
+			}
+			if err == nil {
+				defer l.Release()
+				if l.Late {
+					return nil, false // agents are working: it would slow them down and measure them
+				}
+				env = append(env, l.Env()...)
+			}
+		}
 		var ms []float64
 		for range c.Runs {
 			id, err := store.RandHex(4)

@@ -21,6 +21,7 @@ import (
 	"junkmaxxer/internal/judge"
 	"junkmaxxer/internal/sandbox"
 	"junkmaxxer/internal/store"
+	"junkmaxxer/internal/term"
 )
 
 const judgeUsage = `usage:
@@ -391,11 +392,6 @@ func shellWord(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func isTerminal(f *os.File) bool {
-	st, err := f.Stat()
-	return err == nil && st.Mode()&os.ModeCharDevice != 0
-}
-
 // cmdBox runs a command inside the configured container: the work folder read-write, the spool
 // read-write, JM_HOME not there at all. It never runs the command unboxed.
 func cmdBox(args []string) error {
@@ -432,7 +428,7 @@ func cmdBox(args []string) error {
 	}
 	// The box's network is its own switch: off unless asked for here, whatever judged commands get.
 	sb.Config.Network = *net
-	tty := isTerminal(os.Stdin) && isTerminal(os.Stdout)
+	tty := term.IsDevice(os.Stdin) && term.IsDevice(os.Stdout)
 	c, err := sb.Container(sandbox.Spec{Argv: fs.Args(), Dir: work, Env: env, Mounts: []sandbox.Mount{{Host: work}},
 		Spool: spool, Interactive: true, TTY: tty})
 	if err != nil {

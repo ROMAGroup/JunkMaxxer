@@ -20,9 +20,11 @@ import (
 	"junkmaxxer/internal/autostart"
 	"junkmaxxer/internal/control"
 	"junkmaxxer/internal/daemon"
+	"junkmaxxer/internal/deploy"
 	"junkmaxxer/internal/evolve"
 	"junkmaxxer/internal/gate"
 	"junkmaxxer/internal/policy"
+	"junkmaxxer/internal/remote"
 	"junkmaxxer/internal/store"
 	"junkmaxxer/internal/watch"
 )
@@ -109,30 +111,57 @@ func cmdAgent(args []string) error {
 		printSwitches(home, c)
 		used, _ := agent.Recent(home, time.Now())
 		fmt.Printf("provider:   %s\n", c.Agent.Provider)
-		if c.Agent.Provider == control.ProviderSubscription {
+		switch c.Agent.Provider {
+		case control.ProviderSubscription, control.ProviderCommand:
 			argv := c.Agent.Command
 			if len(argv) == 0 {
 				argv = agent.DefaultCommand(c.Agent.Model)
 			}
-			fmt.Printf("command:    %s\n", strings.Join(argv, " "))
-		} else {
+			fmt.Printf("command:    %s\n", joinCommand(argv))
+			explore := c.Agent.ExploreCommand
+			if len(explore) == 0 && argv[0] == "claude" {
+				explore = agent.DefaultExploreCommand(c.Agent.Model)
+			}
+			if len(explore) > 0 {
+				fmt.Printf("explore:    %s   (read-only, only for jm advise -explore)\n", joinCommand(explore))
+			} else {
+				fmt.Println("explore:    not set (jm advise -explore needs jm agent set -explore-command \"...\")")
+			}
+		case control.ProviderHTTP:
+			fmt.Printf("endpoint:   %s, model %s, key from $%s (set: %v; a local server needs none)\n", agent.ShowURL(c.Agent.URL), c.Agent.Model, c.Agent.APIKeyEnv, os.Getenv(c.Agent.APIKeyEnv) != "")
+		default:
 			fmt.Printf("model:      %s, key from $%s (set: %v)\n", c.Agent.Model, c.Agent.APIKeyEnv, os.Getenv(c.Agent.APIKeyEnv) != "")
 		}
 		fmt.Printf("calls:      %d in the last 24h, limit %d\n", used, c.Agent.MaxCallsPerDay)
 		return nil
 	case "set":
 		fs := flag.NewFlagSet("agent set", flag.ContinueOnError)
-		provider := fs.String("provider", "", "subscription (a signed-in agent CLI; usage goes to that plan) or api (an API key)")
+		provider := fs.String("provider", "", "subscription (a signed-in agent CLI; usage goes to that plan), api (an Anthropic API key), command (any other agent harness run as a command) or http (an OpenAI-compatible chat-completions endpoint, local or remote)")
 		model := fs.String("model", "", "model id")
 		keyEnv := fs.String("api-key-env", "", "name of the environment variable holding the API key (the key itself is never stored)")
 		maxCalls := fs.Int64("max-calls", -1, "most model calls in any 24 hours (0..48)")
-		command := fs.String("command", "", "subscription command line, space-separated; \"default\" restores the built-in one")
+		command := fs.String("command", "", "the harness command line (quotes group words; {prompt} marks where the prompt goes, otherwise it is written to stdin); \"default\" restores the built-in one")
+		harness := fs.String("harness", "", "a known agent harness, which sets the provider and its command: "+strings.Join(agent.Harnesses(), ", "))
+		url := fs.String("url", "", "http provider: base address of the endpoint, for example http://localhost:11434/v1")
+		explore := fs.String("explore-command", "", "command that lets the harness READ the folder it is started in, and change nothing, for jm advise -explore; \"default\" restores the built-in one")
+		timeout := fs.Int64("timeout", 0, "seconds to wait for one answer (10..900)")
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
+		if fs.NArg() != 0 {
+			return fmt.Errorf("unexpected argument %q (quote a command line: -command \"tool arg arg\")", fs.Arg(0))
+		}
 		home, c, err := editControl(func(c *control.Control) error {
 			if *provider != "" {
+				// The stored command belongs to the old provider. Kept, it would send prompts to
+				// another vendor than the one just chosen.
+				if *provider != control.ProviderCommand && *provider != c.Agent.Provider {
+					c.Agent.Command, c.Agent.Harness, c.Agent.ExploreCommand = nil, "", nil
+				}
 				c.Agent.Provider = *provider
+			}
+			if p := c.Agent.Provider; *command != "" && *harness == "" && (p == control.ProviderHTTP || p == control.ProviderAPI) {
+				return fmt.Errorf("the %s provider runs no command; add -provider command (or subscription) to use -command", p)
 			}
 			if *model != "" {
 				c.Agent.Model = *model
@@ -143,11 +172,48 @@ func cmdAgent(args []string) error {
 			if *maxCalls >= 0 {
 				c.Agent.MaxCallsPerDay = *maxCalls
 			}
+			if *timeout > 0 {
+				c.Agent.TimeoutSec = *timeout
+			}
+			if *url != "" {
+				c.Agent.URL = strings.TrimRight(*url, "/")
+			}
+			if *harness != "" {
+				// A preset's model flag only gets a model named in this same command: the stored
+				// default is a Claude model id, which another vendor's harness would reject.
+				argv, ok := agent.Harness(*harness, *model)
+				if !ok {
+					return fmt.Errorf("unknown harness %q: the presets are %s; any other tool works with -provider command -command \"...\"", *harness, strings.Join(agent.Harnesses(), ", "))
+				}
+				c.Agent.Harness, c.Agent.ExploreCommand = *harness, nil
+				if *harness == "claude" {
+					c.Agent.Provider, c.Agent.Command = control.ProviderSubscription, nil
+				} else {
+					c.Agent.Provider, c.Agent.Command = control.ProviderCommand, argv
+				}
+			}
 			switch {
 			case *command == "default":
-				c.Agent.Command = nil
+				c.Agent.Command, c.Agent.Harness = nil, ""
 			case *command != "":
-				c.Agent.Command = strings.Fields(*command)
+				argv, err := splitCommand(*command)
+				if err != nil {
+					return err
+				}
+				c.Agent.Command, c.Agent.Harness = argv, ""
+			}
+			switch {
+			case *explore == "default":
+				c.Agent.ExploreCommand = nil
+			case *explore != "":
+				argv, err := splitCommand(*explore)
+				if err != nil {
+					return err
+				}
+				c.Agent.ExploreCommand = argv
+			}
+			if c.Agent.Provider == control.ProviderHTTP && c.Agent.Model == control.DefaultModel && *model == "" {
+				return errors.New("the http provider needs -model: the name of a model that endpoint serves")
 			}
 			return nil
 		})
@@ -155,6 +221,10 @@ func cmdAgent(args []string) error {
 			return err
 		}
 		printSwitches(home, c)
+		if c.Agent.Provider == control.ProviderCommand || len(c.Agent.Command) > 0 {
+			fmt.Printf("command:    %s\n", joinCommand(c.Agent.Command))
+			fmt.Println("Check it answers in the agreed form before relying on it: jm agent test")
+		}
 		return nil
 	case "test":
 		home, c, err := editControl(func(*control.Control) error { return nil })
@@ -174,14 +244,69 @@ func cmdAgent(args []string) error {
 			return err
 		}
 		raw, jerr := agent.ExtractJSON(text)
-		fmt.Printf("answer in %.1fs: %s\n", time.Since(start).Seconds(), trunc(strings.TrimSpace(text), 200))
+		fmt.Printf("answer in %.1fs: %s\n", time.Since(start).Seconds(), trunc(strings.TrimSpace(agent.Plain(text)), 200))
 		if jerr != nil || !strings.Contains(string(raw), "42") {
 			return errors.New("the provider answered, but not with the JSON that was asked for; proposals from it would be discarded")
 		}
 		fmt.Println("the provider works and follows the answer format")
 		return nil
 	}
-	return errors.New("usage: jm agent on|off|status|test|set [-provider subscription|api] [-model M] [-api-key-env NAME] [-max-calls N] [-command \"...\"]")
+	return errors.New("usage: jm agent on|off|status|test|set [-provider subscription|api|command|http] [-harness NAME] [-model M] [-api-key-env NAME] [-url U] [-command \"...\"] [-explore-command \"...\"] [-max-calls N] [-timeout SEC]")
+}
+
+// splitCommand splits a command line into arguments. Double or single quotes group words, and an
+// empty pair of quotes is an empty argument (some tools need one, as in --tools "").
+func splitCommand(s string) ([]string, error) {
+	var out []string
+	var cur strings.Builder
+	quote, open := rune(0), false
+	for _, r := range s {
+		switch {
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
+			}
+		case r == '"' || r == '\'':
+			quote, open = r, true
+		case r == ' ' || r == '\t':
+			if open {
+				out, open = append(out, cur.String()), false
+				cur.Reset()
+			}
+		default:
+			cur.WriteRune(r)
+			open = true
+		}
+	}
+	if quote != 0 {
+		return nil, fmt.Errorf("unclosed %c in the command line", quote)
+	}
+	if open {
+		out = append(out, cur.String())
+	}
+	if len(out) == 0 {
+		return nil, errors.New("the command line is empty")
+	}
+	return out, nil
+}
+
+// joinCommand shows a command line so that splitCommand would read it back the same. An argument
+// holding one kind of quote is wrapped in the other. One holding both cannot be written for
+// splitCommand at all (it has no escape), so that one is shown as it is, for reading only.
+func joinCommand(argv []string) string {
+	parts := make([]string, len(argv))
+	for i, a := range argv {
+		switch {
+		case strings.Contains(a, `"`) && !strings.Contains(a, "'"):
+			a = "'" + a + "'"
+		case a == "" || strings.ContainsAny(a, " \t'"):
+			a = `"` + a + `"`
+		}
+		parts[i] = a
+	}
+	return strings.Join(parts, " ")
 }
 
 // serviceBinary is where the service's own copy of jm lives, so rebuilding or moving the jm you
@@ -206,6 +331,62 @@ func launcher(home, kind string) (autostart.Entry, error) {
 	return autostart.Pick(autostart.Detect(autostart.Real(), bin, jmHome), kind)
 }
 
+// busyWait is how long an update waits for a service that is measuring.
+var busyWait = 10 * time.Minute
+
+// updateService gives an installed service this very build. One that was stopped stays stopped, and
+// where none is installed nothing happens.
+func updateService(home string) error {
+	bin, err := serviceBinary(home)
+	if err != nil {
+		return err
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	have := deploy.FileSHA256(bin)
+	if have == "" {
+		fmt.Println("the background service is not installed; nothing to update")
+		return nil
+	}
+	if have == deploy.FileSHA256(exe) {
+		fmt.Println("the background service already is this build")
+		return nil
+	}
+	was, err := stopService(home)
+	if err != nil && was { // asked to stop, but busy measuring: giving up now would leave it off
+		gone := func() bool { _, alive := daemon.Running(home, time.Now()); return !alive }
+		if !waitFor(busyWait, gone) {
+			// Left in place, the request would end the service later, with nobody to start it again.
+			daemon.WithdrawStop(home)
+			if time.Sleep(time.Second); !gone() {
+				return fmt.Errorf("the service is still busy, so it keeps running the old build; try again later: %w", err)
+			}
+		}
+		err = nil
+	}
+	if err != nil {
+		return err
+	}
+	next := bin + ".new" // a full disk or a lost power supply must not leave half a service
+	if err = copyFile(exe, next); err == nil {
+		err = whenFree(func() error { return os.Rename(next, bin) })
+	}
+	if err != nil {
+		_ = os.Remove(next)
+		if was {
+			_ = cmdDaemon([]string{"start"}) // the old one is better than none
+		}
+		return fmt.Errorf("copy the service binary: %w", err)
+	}
+	fmt.Println("the background service now is this build")
+	if was {
+		return cmdDaemon([]string{"start"})
+	}
+	return nil
+}
+
 func waitFor(d time.Duration, cond func() bool) bool {
 	for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
 		if cond() {
@@ -213,6 +394,14 @@ func waitFor(d time.Duration, cond func() bool) bool {
 		}
 	}
 	return cond()
+}
+
+// whenFree repeats a change to the service's binary for a while: a service that has just said it is
+// stopped may still be ending what it ran for the paired computer, and Windows does not let a
+// running program be replaced.
+func whenFree(f func() error) (err error) {
+	waitFor(15*time.Second, func() bool { err = f(); return err == nil })
+	return err
 }
 
 func stopService(home string) (bool, error) {
@@ -258,7 +447,26 @@ func cmdDaemon(args []string) error {
 	case "run":
 		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer cancel()
-		return daemon.Run(ctx, home, daemon.Real(daemon.Log{Home: home}))
+		log := daemon.Log{Home: home}
+		// Work for the paired computer (jm remote). It only does anything where that was allowed.
+		rctx, stop := context.WithCancel(ctx)
+		dev := &remote.Device{Home: home, Name: deviceName(), Version: version, JM: newInstaller(home).Cur(), Elevated: remote.Elevated,
+			Log: func(format string, args ...any) {
+				fmt.Fprintf(log, time.Now().UTC().Format("2006-01-02 15:04:05")+"Z "+format+"\n", args...)
+			}}
+		ended := make(chan struct{})
+		if _, alive := daemon.Running(home, time.Now()); !alive { // else Run below refuses to start
+			go func() { defer close(ended); dev.Serve(rctx) }()
+		} else {
+			close(ended)
+		}
+		err := daemon.Run(ctx, home, daemon.Real(log))
+		stop()
+		select { // its commands end with it
+		case <-ended:
+		case <-time.After(10 * time.Second):
+		}
+		return err
 	case "once":
 		c, err := control.Load(home)
 		if err != nil {
@@ -345,6 +553,8 @@ func cmdDaemon(args []string) error {
 		s, _ := daemon.ReadStatus(home)
 		fmt.Printf("service running, pid %d\n", s.PID)
 		return nil
+	case "update":
+		return updateService(home)
 	case "install", "uninstall":
 		fs := flag.NewFlagSet("daemon "+args[0], flag.ContinueOnError)
 		apply := fs.Bool("apply", false, "do it (without this, only show what would be done)")
@@ -404,7 +614,7 @@ func cmdDaemon(args []string) error {
 		if _, err := stopService(home); err != nil {
 			return err
 		}
-		if err := copyFile(exe, bin); err != nil {
+		if err := whenFree(func() error { return copyFile(exe, bin) }); err != nil {
 			return fmt.Errorf("copy the service binary: %w", err)
 		}
 		if err := os.MkdirAll(filepath.Dir(e.File), 0o755); err != nil {
@@ -425,7 +635,7 @@ func cmdDaemon(args []string) error {
 		fmt.Println("\ninstalled.")
 		return cmdDaemon([]string{"start"})
 	}
-	return errors.New("usage: jm daemon status|start|stop|log [-n N]|once|run|install [-apply] [-kind K]|uninstall [-apply]")
+	return errors.New("usage: jm daemon status|start|stop|log [-n N]|once|run|update|install [-apply] [-kind K]|uninstall [-apply]")
 }
 
 func indent(s string) string {
@@ -590,6 +800,13 @@ func cmdEvolve(args []string) error {
 	return errors.New("usage: jm evolve list [-n N] | verify | auto on|off | canary [-dir D] [-runs N] -- <command> | canary clear | apply <id>")
 }
 
+func printCheck(c gate.Check) {
+	fmt.Printf("%-10s %-12s %6.1fs  %s\n", strings.ToUpper(c.Status), c.Name, c.Seconds, c.Summary)
+	for _, d := range c.Details {
+		fmt.Println("             ", d)
+	}
+}
+
 func cmdCheck(args []string) error {
 	home, err := store.Home()
 	if err != nil {
@@ -626,6 +843,21 @@ func cmdCheck(args []string) error {
 		}
 		fmt.Printf("wrote %d vectors computed by Lean to proofs/vectors.jsonl. Review the diff, run the Go tests, then jm check seal.\n", n)
 		return nil
+	case "proofs":
+		root, err := filepath.Abs(*dir)
+		if err != nil {
+			return err
+		}
+		start, failed := time.Now(), false
+		for _, c := range gate.Proofs(context.Background(), root, exec.LookPath) {
+			printCheck(c)
+			failed = failed || c.Status == gate.Fail || (*strict && c.Status != gate.Pass)
+		}
+		fmt.Printf("\nproofs only, in %.1fs. No receipt: jm check is the full check.\n", time.Since(start).Seconds())
+		if failed {
+			return exitCode(1)
+		}
+		return nil
 	case "verify":
 		path := fs.Arg(0)
 		if fs.NArg() > 1 {
@@ -654,7 +886,7 @@ func cmdCheck(args []string) error {
 		return nil
 	case "":
 	default:
-		return errors.New("usage: jm check [-dir D] [-serial] [-strict] [-json] | jm check seal | jm check verify [-dir D] [receipt] | jm check vectors")
+		return errors.New("usage: jm check [-dir D] [-serial] [-strict] [-json] | jm check seal | jm check verify [-dir D] [receipt] | jm check vectors | jm check proofs")
 	}
 	r, path, err := gate.Run(context.Background(), gate.Options{Home: home, Root: *dir, Serial: *serial})
 	if err != nil {
@@ -666,10 +898,7 @@ func cmdCheck(args []string) error {
 		}
 	} else {
 		for _, c := range r.Checks {
-			fmt.Printf("%-10s %-12s %6.1fs  %s\n", strings.ToUpper(c.Status), c.Name, c.Seconds, c.Summary)
-			for _, d := range c.Details {
-				fmt.Println("             ", d)
-			}
+			printCheck(c)
 		}
 		mode := "together"
 		if *serial {

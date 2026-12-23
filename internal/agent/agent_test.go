@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -90,6 +93,88 @@ func TestAPIErrors(t *testing.T) {
 	}
 }
 
+func TestPlacePutsThePromptWhereTheCommandWantsIt(t *testing.T) {
+	argv, stdin, err := place([]string{"tool", "-p", "{prompt}"}, "hello")
+	if err != nil || strings.Join(argv, "|") != "tool|-p|hello" || stdin != "" {
+		t.Fatalf("%v %q %v", argv, stdin, err)
+	}
+	argv, stdin, err = place([]string{"tool", "exec"}, "hello")
+	if err != nil || strings.Join(argv, "|") != "tool|exec" || stdin != "hello" {
+		t.Fatalf("%v %q %v", argv, stdin, err)
+	}
+	if _, _, err := place([]string{"tool", "{prompt}"}, strings.Repeat("x", maxArgPrompt+1)); err == nil {
+		t.Fatal("a prompt too long for a command line must be refused, not truncated")
+	}
+}
+
+func TestHarnessPresets(t *testing.T) {
+	for _, name := range Harnesses() {
+		argv, ok := Harness(name, "m1")
+		if !ok || len(argv) < 2 || argv[0] != name || !strings.Contains(strings.Join(argv, " "), "m1") {
+			t.Errorf("%s: %v %v", name, argv, ok)
+		}
+	}
+	if _, ok := Harness("no-such-harness", ""); ok {
+		t.Fatal("unknown harness")
+	}
+	explore := strings.Join(DefaultExploreCommand(""), " ")
+	if !strings.Contains(explore, "--restricted") {
+		t.Fatalf("the explore command must confine its file tools to the folder it starts in: %s", explore)
+	}
+	for _, tool := range []string{"Bash", "Write", "Edit"} {
+		if strings.Contains(explore, tool) {
+			t.Fatalf("the explore command must be read-only, but allows %s: %s", tool, explore)
+		}
+	}
+}
+
+func TestHTTPProviderShapeAndErrors(t *testing.T) {
+	var got map[string]any
+	var auth string
+	status, body := 200, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"ok\":true}"}}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &got)
+		if r.URL.Path != "/v1/chat/completions" {
+			w.WriteHeader(404)
+			return
+		}
+		w.WriteHeader(status)
+		w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	cfg := control.Default().Agent
+	cfg.Provider, cfg.URL, cfg.Model, cfg.APIKeyEnv = control.ProviderHTTP, srv.URL+"/v1/", "local-model", "MY_KEY"
+	c, err := New(cfg, func(k string) string { return map[string]string{"MY_KEY": "secret"}[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := c.Ask(context.Background(), "sys", "hi")
+	if err != nil || text != `{"ok":true}` || auth != "Bearer secret" || got["model"] != "local-model" {
+		t.Fatalf("%q %v auth=%q body=%v", text, err, auth, got)
+	}
+	msgs, _ := got["messages"].([]any)
+	if len(msgs) != 2 {
+		t.Fatalf("want a system and a user message: %v", got)
+	}
+	if _, has := got["tools"]; has {
+		t.Fatal("the agent must be given no tools")
+	}
+	c, _ = New(cfg, func(string) string { return "" }) // a local server needs no key
+	if _, err := c.Ask(context.Background(), "", "x"); err != nil || auth != "" {
+		t.Fatalf("no key, no header: %v %q", err, auth)
+	}
+	body = `{"choices":[{"finish_reason":"length","message":{"content":"{\"cut"}}]}`
+	if _, err := c.Ask(context.Background(), "", "x"); err == nil {
+		t.Fatal("a truncated answer must be an error")
+	}
+	status, body = 500, `{"error":"boom"}`
+	if _, err := c.Ask(context.Background(), "", "x"); err == nil || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("%v", err)
+	}
+}
+
 type fake struct {
 	answer string
 	err    error
@@ -132,5 +217,86 @@ func TestNewRefusesMissingKeyAndCommand(t *testing.T) {
 	cfg.Provider, cfg.Command = control.ProviderSubscription, []string{"jm-no-such-agent-cli"}
 	if _, err := New(cfg, os.Getenv); err == nil {
 		t.Fatal("a command that is not installed must be refused")
+	}
+}
+
+func TestPromptTextNeverRunsThroughACmdShim(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("cmd.exe only")
+	}
+	d := t.TempDir()
+	shim, ran := filepath.Join(d, "tool.cmd"), filepath.Join(d, "ran.txt")
+	if err := os.WriteFile(shim, []byte("@echo off\r\necho x>\""+ran+"\"\r\nmore\r\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := control.Default().Agent
+	cfg.Provider, cfg.Command, cfg.TimeoutSec = control.ProviderCommand, []string{shim, "-p", "{prompt}"}, 60
+	c, err := New(cfg, os.Getenv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Ask(context.Background(), "SYS", `named "&echo x`)
+	if _, serr := os.Stat(ran); err == nil || serr == nil {
+		t.Errorf("a batch file was given the prompt on its command line: %v", err)
+	}
+	cfg.Command = []string{shim}
+	c, _ = New(cfg, os.Getenv)
+	if out, err := c.Ask(context.Background(), "SYS", "SECOND LINE"); err != nil || !strings.Contains(out, "SECOND LINE") {
+		t.Errorf("through stdin: %q %v", out, err)
+	}
+}
+
+func TestExploreRunsInTheFolderItIsGiven(t *testing.T) {
+	d := t.TempDir()
+	c := &cli{argv: []string{os.Args[0]}, explore: []string{os.Args[0], "-test.run=^TestSayWhereProcess$", "say-where"}, timeout: time.Minute}
+	out, err := c.Explore(context.Background(), d, "", "")
+	real, _ := filepath.EvalSymlinks(d)
+	if err != nil || !strings.Contains(out, filepath.Base(real)) {
+		t.Errorf("%q %v", out, err)
+	}
+}
+
+// TestSayWhereProcess is not a test: it is the command that the one above runs.
+func TestSayWhereProcess(t *testing.T) {
+	if os.Args[len(os.Args)-1] != "say-where" {
+		return
+	}
+	d, _ := os.Getwd()
+	d, _ = filepath.EvalSymlinks(d)
+	fmt.Print("in ", d)
+	os.Exit(0)
+}
+
+func TestHTTPErrorsCarryNoCredential(t *testing.T) {
+	cfg := control.Default().Agent
+	cfg.Provider, cfg.URL, cfg.Model, cfg.APIKeyEnv = control.ProviderHTTP, "http://uLEAK:pwLEAK@127.0.0.1:1/v1?k=qLEAK", "m", "K"
+	c, err := New(cfg, func(string) string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Ask(context.Background(), "", "x"); err == nil || strings.Contains(err.Error()+c.Describe(), "LEAK") {
+		t.Errorf("%v / %s", err, c.Describe())
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(401)
+		w.Write([]byte("bad\x1b[8m key " + r.Header.Get("Authorization")))
+	}))
+	defer srv.Close()
+	cfg.URL = srv.URL
+	c, _ = New(cfg, func(string) string { return "keyLEAK" })
+	if _, err := c.Ask(context.Background(), "", "x"); err == nil || strings.Contains(err.Error(), "LEAK") || strings.Contains(err.Error(), "\x1b") {
+		t.Errorf("%v", err)
+	}
+}
+
+func TestAnEchoedAPIKeyIsNotInTheError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]string{"type": "x", "message": "bad key " + r.Header.Get("x-api-key")}})
+	}))
+	defer srv.Close()
+	a := &api{key: "keyLEAK", model: "m", url: srv.URL, http: srv.Client()}
+	if _, err := a.Ask(context.Background(), "", "x"); err == nil || strings.Contains(err.Error(), "LEAK") {
+		t.Errorf("%v", err)
 	}
 }

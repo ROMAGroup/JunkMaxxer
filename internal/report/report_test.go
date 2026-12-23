@@ -5,6 +5,7 @@ import (
 	"html"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -282,5 +283,52 @@ func TestSnapshotKeepsOnlyTheRecentEndOfHistory(t *testing.T) {
 	}
 	if w.CPU.Points[0] != 40 || w.CPU.Last != float64(MaxPoints+39) {
 		t.Errorf("the kept points are not the newest ones: first %v last %v", w.CPU.Points[0], w.CPU.Last)
+	}
+}
+
+func TestRecollectEqualsCollect(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	home := diskHome(t, now)
+	first := Collect(home, now)
+	later := now.Add(time.Minute)
+	if a, b := Collect(home, later), Recollect(home, later, first); !reflect.DeepEqual(a, b) {
+		t.Errorf("reusing the benchmark summaries changed the report:\n%+v\n%+v", a, b)
+	}
+}
+
+func TestStampMovesWithTheRecordsAndTellsLedgersApart(t *testing.T) {
+	home := diskHome(t, time.Now().UTC().Truncate(time.Second))
+	put(t, home, "evolve/journal.jsonl", map[string]int{"seq": 1})
+	rec, led := Stamp(home)
+	if r, l := Stamp(home); r != rec || l != led {
+		t.Error("the mark moved with nothing changed")
+	}
+	grow := func(parts ...string) {
+		t.Helper()
+		m, err := filepath.Glob(filepath.Join(append([]string{home}, parts...)...))
+		if err != nil || len(m) == 0 {
+			t.Fatalf("no file %v", parts)
+		}
+		f, err := os.OpenFile(m[0], os.O_APPEND|os.O_WRONLY, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.WriteString("\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grow("bench", "*.jsonl")
+	r, l := Stamp(home)
+	if r != rec || l == led {
+		t.Error("a benchmark run must move the ledger mark only")
+	}
+	for _, parts := range [][]string{{"control.json"}, {"policy.json"}, {"daemon", "*"}, {"evolve", "*"}, {"tune", "*.json"},
+		{"hwtest", "*", "report.json"}, {"gate", "*", "receipt-*.json"}, {"lab", "*", "*"}, {"agent", "*"}} {
+		before, _ := Stamp(home)
+		grow(parts...)
+		if after, _ := Stamp(home); after == before {
+			t.Errorf("a change to %v goes unnoticed", parts)
+		}
 	}
 }

@@ -2,13 +2,17 @@ package mcp
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"time"
 
+	"junkmaxxer/internal/advise"
+	"junkmaxxer/internal/agent"
 	"junkmaxxer/internal/chunk"
+	"junkmaxxer/internal/control"
 	"junkmaxxer/internal/coord"
 	"junkmaxxer/internal/judge"
 	"junkmaxxer/internal/lab"
@@ -48,6 +52,16 @@ func agentTaskTools() []tool {
 				"agent": prop("string", "your agent name, recorded with the result"),
 			}, "name", "label"),
 			run: runLabTry,
+		},
+		{
+			Name:        "jm_advise",
+			Description: "Start here when asked to make a program faster. Returns (1) context: everything JunkMaxxer has measured about a lab target (this machine, the target's profile and inefficiencies, every past experiment and its verdict) and a survey of its files, with private paths and credentials removed; (2) advice: what to change, in two lists. software = changes to the program that help every user on every machine. hardware = settings that fit it to this machine only. Each item has the mechanism, the exact change, how to verify it and how to undo it. Advice is hypotheses: make a software change in a copy and have jm_lab_try judge it. Read-only: calls no model and runs nothing. TARGET in the context is the target's folder (jm_lab_list gives its path).",
+			InputSchema: schema(map[string]any{
+				"name":    prop("string", "target name (see jm_lab_list)"),
+				"full":    prop("boolean", "include the excerpts of the target's build files in the context (larger)"),
+				"include": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "files in the target's folder to include in full (bounded), relative paths"},
+			}, "name"),
+			run: runAdvise,
 		},
 		{
 			Name:        "jm_plan",
@@ -148,6 +162,15 @@ func agentTaskTools() []tool {
 // operatorTaskTools run work and delete files. Only the harness may use them.
 func operatorTaskTools() []tool {
 	return []tool{
+		{
+			Name:        "jm_advise_ask",
+			Description: "Operator only. Have JunkMaxxer's configured agent write advice for a lab target from its measurements and a survey of its code, and store it (one call from the agent's daily limit; falls back to the built-in rules if the agent is off or fails). Returns the advice. jm_advise reads it back without a model call.",
+			InputSchema: schema(map[string]any{
+				"name":    prop("string", "target name"),
+				"include": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "files in the target's folder to show the agent, relative paths"},
+			}, "name"),
+			run: runAdviseAsk,
+		},
 		{
 			Name:        "jm_run",
 			Description: "Operator only. Check a task, then run it chunk by chunk if it's feasible. Resumes finished chunks.",
@@ -471,6 +494,70 @@ func minutes(n int) time.Duration {
 		n = 15
 	}
 	return time.Duration(n) * time.Minute
+}
+
+func runAdvise(args json.RawMessage) (any, error) {
+	var a struct {
+		Name    string   `json:"name"`
+		Full    bool     `json:"full"`
+		Include []string `json:"include"`
+	}
+	if err := decode(args, &a); err != nil {
+		return nil, err
+	}
+	home, err := store.Home()
+	if err != nil {
+		return nil, err
+	}
+	t, err := lab.Load(home, a.Name)
+	if err != nil {
+		return nil, err
+	}
+	c, err := advise.Pack(home, t, a.Include)
+	if err != nil {
+		return nil, errors.New(scrub(err.Error(), home))
+	}
+	if !a.Full && len(a.Include) == 0 {
+		c.Code.Excerpts = nil
+	}
+	// Stored advice if there is any (it may be an agent's); otherwise the built-in rules, fresh.
+	// No model is called from here: that is the operator's decision (jm advise, jm_advise_ask).
+	return struct {
+		Context advise.Context `json:"context"`
+		Advice  advise.Advice  `json:"advice"`
+	}{c, advise.Current(home, t, c)}, nil
+}
+
+func runAdviseAsk(args json.RawMessage) (any, error) {
+	var a struct {
+		Name    string   `json:"name"`
+		Include []string `json:"include"`
+	}
+	if err := decode(args, &a); err != nil {
+		return nil, err
+	}
+	home, err := store.Home()
+	if err != nil {
+		return nil, err
+	}
+	t, err := lab.Load(home, a.Name)
+	if err != nil {
+		return nil, err
+	}
+	ctl, err := control.Load(home)
+	if err != nil {
+		return nil, err
+	}
+	// Never explore from here: an agent that reads files on its own is started by a person.
+	adv, err := advise.Build(context.Background(), home, ctl, func(c control.Agent) (agent.Client, error) { return agent.New(c, os.Getenv) }, t,
+		advise.Options{Include: a.Include, UseAgent: true})
+	if err != nil {
+		return nil, errors.New(scrub(err.Error(), home))
+	}
+	if err := advise.Save(home, adv); err != nil {
+		return nil, err
+	}
+	return adv, nil
 }
 
 func runLabList(json.RawMessage) (any, error) {

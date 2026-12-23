@@ -322,7 +322,19 @@ type Check struct {
 // Collect reads the state under home. It never fails: whatever cannot be read is named in the
 // snapshot, because a report that refuses to render on a half-configured machine is useless on
 // exactly the machines that need it.
-func Collect(home string, now time.Time) Snapshot {
+func Collect(home string, now time.Time) Snapshot { return collect(home, now, nil) }
+
+// Recollect is Collect for a caller that holds an earlier snapshot of the same home and knows that
+// no benchmark ledger changed since. Summarising the ledgers is nearly all of a report's cost on a
+// machine with many recorded runs, so that part is carried over.
+func Recollect(home string, now time.Time, prev Snapshot) Snapshot {
+	if prev.Home != home || len(prev.Problems) > 0 {
+		return Collect(home, now) // a problem may have been the ledgers' own; read everything again
+	}
+	return collect(home, now, &prev)
+}
+
+func collect(home string, now time.Time, prev *Snapshot) Snapshot {
 	s := Snapshot{Time: now, Home: home, Directive: directive.Hash()}
 	s.collectControl(now)
 	s.collectService(now)
@@ -331,7 +343,11 @@ func Collect(home string, now time.Time) Snapshot {
 	s.collectCorrections()
 	s.collectHwtest()
 	s.collectTune()
-	s.collectBench()
+	if prev != nil {
+		s.Bench = prev.Bench
+	} else {
+		s.collectBench()
+	}
 	s.collectLab()
 	s.collectGate()
 	s.Derive()

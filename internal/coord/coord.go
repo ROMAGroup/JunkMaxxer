@@ -15,13 +15,13 @@ import (
 	"sync"
 	"time"
 
+	"junkmaxxer/internal/rules"
 	"junkmaxxer/internal/store"
 )
 
 const (
-	maxBody       = 16 << 10
-	lockStaleAge  = 30 * time.Second
-	lockWaitLimit = 10 * time.Second
+	maxBody      = 16 << 10
+	lockStaleAge = store.LockStaleAge
 )
 
 type Item struct {
@@ -47,9 +47,9 @@ type Message struct {
 }
 
 type Board struct {
-	dir   string
-	mu    sync.Mutex // serializes users of this Board in one process; held while the file lock is
-	token string     // content of the lock file while this Board holds it
+	dir  string
+	mu   sync.Mutex    // serializes users of this Board in one process; held while the file lock is
+	held *store.Locked // while this Board holds the file lock
 }
 
 func Open(dir string) (*Board, error) {
@@ -115,7 +115,7 @@ func (b *Board) Claim(agent string, ttl time.Duration) (*Item, error) {
 	changed := false
 	for i := range items {
 		it := &items[i]
-		expired := it.State == "claimed" && now.After(it.LeaseUntil)
+		expired := it.State == "claimed" && !leased(*it, now)
 		if it.State != "queued" && !expired {
 			continue
 		}
@@ -154,7 +154,7 @@ func (b *Board) Heartbeat(id, agent string, ttl time.Duration) error {
 		return errors.New("lease length must be positive")
 	}
 	return b.update(id, agent, func(it *Item, now time.Time) error {
-		if it.State != "claimed" || now.After(it.LeaseUntil) {
+		if !leased(*it, now) {
 			return errors.New("lease is not held or has expired")
 		}
 		it.LeaseUntil = now.Add(ttl)
@@ -379,72 +379,26 @@ func (b *Board) setCursor(agent string, seq int) error {
 	return store.WriteFileAtomic(filepath.Join(b.dir, "cursors", agent+".json"), raw, 0o600)
 }
 
-// lock takes an exclusive lock file holding a random token that identifies this holder.
-//
-// A lock older than lockStaleAge came from a crashed process and is taken over. Takeover renames
-// the stale file to a unique name first, so only one of several waiting processes wins it. If the
-// renamed file turns out to be fresh (another process replaced the stale lock in between), it is
-// put back. Every write then re-checks the token (stillHeld), so a holder whose lock was taken
-// while it was stalled refuses to write instead of overwriting newer state.
 func (b *Board) lock() (func(), error) {
-	token, err := store.RandHex(8)
-	if err != nil {
-		return nil, err
-	}
 	b.mu.Lock()
-	p := filepath.Join(b.dir, "lock")
-	deadline := time.Now().Add(lockWaitLimit)
-	for {
-		f, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			_, werr := f.WriteString(token)
-			if cerr := f.Close(); werr == nil {
-				werr = cerr
-			}
-			if werr != nil {
-				_ = os.Remove(p)
-				b.mu.Unlock()
-				return nil, werr
-			}
-			b.token = token
-			return func() {
-				if b.stillHeld() == nil { // never remove a lock that is no longer ours
-					_ = os.Remove(p)
-				}
-				b.token = ""
-				b.mu.Unlock()
-			}, nil
-		}
-		if !errors.Is(err, fs.ErrExist) {
-			b.mu.Unlock()
-			return nil, err
-		}
-		if fi, serr := os.Stat(p); serr == nil && time.Since(fi.ModTime()) > lockStaleAge {
-			stolen := p + ".stale-" + token
-			if os.Rename(p, stolen) == nil {
-				if fi2, err := os.Stat(stolen); err == nil && time.Since(fi2.ModTime()) <= lockStaleAge {
-					_ = os.Rename(stolen, p) // took a live lock by mistake: give it back
-				} else {
-					_ = os.Remove(stolen)
-				}
-			}
-			continue
-		}
-		if time.Now().After(deadline) {
-			b.mu.Unlock()
-			return nil, errors.New("the coordination board is locked by another process")
-		}
-		time.Sleep(10 * time.Millisecond)
+	l, err := store.Lock(filepath.Join(b.dir, "lock"))
+	if err != nil {
+		b.mu.Unlock()
+		return nil, fmt.Errorf("the coordination board: %w", err)
 	}
+	b.held = l
+	return func() {
+		l.Unlock()
+		b.held = nil
+		b.mu.Unlock()
+	}, nil
 }
 
-// stillHeld confirms the lock file still carries this holder's token.
-func (b *Board) stillHeld() error {
-	raw, err := os.ReadFile(filepath.Join(b.dir, "lock"))
-	if err != nil || b.token == "" || string(raw) != b.token {
-		return errors.New("lost the coordination lock (this process stalled and another took over); nothing was written, retry")
-	}
-	return nil
+func (b *Board) stillHeld() error { return b.held.StillHeld() }
+
+// leased says whether an item's claim still stands. Proved: rules.LeaseLive.
+func leased(it Item, now time.Time) bool {
+	return it.State == "claimed" && rules.LeaseLive(it.LeaseUntil.UnixMilli(), 0, now.UnixMilli())
 }
 
 func doneSet(items []Item) map[string]bool {

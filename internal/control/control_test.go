@@ -51,6 +51,14 @@ func TestDamagedFileIsAnErrorNotOn(t *testing.T) {
 	if _, err := Load(home); err == nil {
 		t.Fatal("unknown field must be refused")
 	}
+	for _, incomplete := range []string{`{"agent": {"provider": "command"}}`, `{"agent": {"provider": "http"}}`, `{"agent": {"provider": "http", "url": "ftp://x"}}`} {
+		if err := os.WriteFile(Path(home), []byte(incomplete), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(home); err == nil {
+			t.Fatalf("%s must be refused: the provider is missing what it needs", incomplete)
+		}
+	}
 	if err := os.WriteFile(Path(home), []byte(`{"enabled": true, "agent": {"provider": "telepathy"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}

@@ -64,3 +64,9 @@ func TestACommandThatCannotStartIsAnError(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestACommandThatCannotStartIsAnErrorAfterTheDeadlineToo(t *testing.T) {
+	if r, err := Run("", []string{"jm-no-such-command-xyz"}, nil, time.Nanosecond, &bytes.Buffer{}, 1); err == nil {
+		t.Fatalf("%+v", r)
+	}
+}

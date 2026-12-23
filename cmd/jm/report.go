@@ -20,6 +20,7 @@ func cmdReport(args []string) error {
 	fs := flag.NewFlagSet("report", flag.ContinueOnError)
 	width := fs.Int("width", 100, "dashboard width in columns")
 	color := fs.Bool("color", false, "ANSI colour in the dashboard")
+	full := fs.Bool("full", false, "wrap long text in the dashboard instead of cutting it")
 	asHTML := fs.Bool("html", false, "write a self-contained HTML page and print its path")
 	out := fs.String("out", "", "with -html: the file to write (default JM_HOME/report/report.html; - for stdout)")
 	asAgent := fs.Bool("agent", false, "print the compact columnar format for a language model")
@@ -38,7 +39,7 @@ func cmdReport(args []string) error {
 	}
 	switch {
 	case fs.NArg() > 0:
-		return errors.New("usage: jm report [-width N] [-color] | -html [-out FILE] | -agent [-since CURSOR] [-sections a,b] [-legend] | -json")
+		return errors.New("usage: jm report [-width N] [-color] [-full] | -html [-out FILE] | -agent [-since CURSOR] [-sections a,b] [-legend] | -json")
 	case modes > 1:
 		return errors.New("choose one of -html, -agent and -json")
 	case (*since != "" || *sections != "" || *legend) && !*asAgent:
@@ -68,18 +69,28 @@ func cmdReport(args []string) error {
 	case *asHTML:
 		return writeReportHTML(home, *out, report.HTML(snap))
 	}
-	fmt.Print(report.Text(snap, report.TextOptions{Width: *width, Color: *color}))
+	fmt.Print(report.Text(snap, report.TextOptions{Width: *width, Color: *color, Full: *full}))
 	return nil
 }
 
-// writeReportHTML puts the page where asked. Like every other write in jm it respects the
-// operator's protected paths, and inside the home it may only touch the report's own folder: a
-// mistyped -out must not be able to replace policy.json or a ledger.
+// writeReportHTML writes the page and prints where it is.
 func writeReportHTML(home, out, page string) error {
 	if out == "-" {
 		fmt.Print(page)
 		return nil
 	}
+	path, err := saveReportHTML(home, out, page)
+	if err != nil {
+		return err
+	}
+	fmt.Println(path)
+	return nil
+}
+
+// saveReportHTML puts the page where asked. Like every other write in jm it respects the
+// operator's protected paths, and inside the home it may only touch the report's own folder: a
+// mistyped -out must not be able to replace policy.json or a ledger.
+func saveReportHTML(home, out, page string) (string, error) {
 	perm := os.FileMode(0o644)
 	if out == "" {
 		// The default copy names the home and everything in it, so it is private like the rest.
@@ -87,24 +98,23 @@ func writeReportHTML(home, out, page string) error {
 	}
 	abs, err := filepath.Abs(out)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if store.Inside(home, abs) && !store.Inside(report.Dir(home), abs) {
-		return fmt.Errorf("%s is inside the JunkMaxxer home; a report may only be written to its report folder or outside the home", abs)
+		return "", fmt.Errorf("%s is inside the JunkMaxxer home; a report may only be written to its report folder or outside the home", abs)
 	}
 	protect, err := policy.ProtectedPaths(home)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if policy.Overlapping(protect, abs) {
-		return fmt.Errorf("%s is a protected path in policy.json", abs)
+		return "", fmt.Errorf("%s is a protected path in policy.json", abs)
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o700); err != nil {
-		return err
+		return "", err
 	}
 	if err := store.WriteFileAtomic(abs, []byte(page), perm); err != nil {
-		return err
+		return "", err
 	}
-	fmt.Println(abs)
-	return nil
+	return abs, nil
 }

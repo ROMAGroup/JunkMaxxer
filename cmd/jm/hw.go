@@ -4,6 +4,7 @@ package main
 // wants), hwtest (the full hardware test), and policy init/set/show.
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 	"junkmaxxer/internal/planner"
 	"junkmaxxer/internal/policy"
 	"junkmaxxer/internal/probe"
+	"junkmaxxer/internal/share"
 	"junkmaxxer/internal/store"
 	"junkmaxxer/internal/tune"
 )
@@ -176,6 +178,7 @@ func cmdTune(args []string) error {
 		return nil
 	}
 	fs := flag.NewFlagSet("tune", flag.ContinueOnError)
+	wait := fs.Duration("wait", share.DefaultWait, "how long to wait for RAM that other governed commands hold, before giving up")
 	name := fs.String("name", "", "profile name (required): use it later with -profile NAME")
 	perJobMB := fs.Int64("per-job-mb", govern.DefaultPerJobMB, "RAM one job of this workload needs; with the RAM budget it sets the highest job count tried")
 	maxJobs := fs.Int("max-jobs", 0, "highest job count to try (default: what the RAM budget allows at -per-job-mb)")
@@ -210,6 +213,17 @@ func cmdTune(args []string) error {
 	cands := tune.Candidates(limit)
 	fmt.Printf("tuning %q: trying jobs %v, %d run(s) each\n", *name, cands, *n)
 
+	// The sweep holds the RAM of its largest step: other work would blur what it measures.
+	lease, err := share.Acquire(context.Background(), home, share.Ask{What: share.Name(argv), Want: limit, Least: limit, PerJobMB: *perJobMB,
+		BudgetMB: pol.JobRAMMB(), Wait: *wait, Note: func(s string) { fmt.Fprintln(os.Stderr, "jm:", s) }})
+	if err != nil {
+		fmt.Println("note: the RAM ledger could not be used:", err)
+	}
+	defer lease.Release()
+	if lease != nil && lease.Late {
+		return errNoRoom
+	}
+
 	measure := func(jobs int, best float64) (float64, bool, error) {
 		plan := govern.Build(&pol, nil, govern.Options{Jobs: jobs, PerJobMB: *perJobMB, Lean: *lean}, os.Environ())
 		limitRun := *timeout
@@ -222,7 +236,7 @@ func cmdTune(args []string) error {
 			if err != nil {
 				return 0, false, err
 			}
-			r, err := meter.Run(argv, meter.Options{LogPath: logPath, Env: plan.Env(), Timeout: limitRun, TailLines: 10})
+			r, err := meter.Run(argv, meter.Options{LogPath: logPath, Env: append(plan.Env(), lease.Env()...), Timeout: limitRun, TailLines: 10})
 			if err != nil {
 				return 0, false, err
 			}

@@ -24,11 +24,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"junkmaxxer/internal/control"
 )
@@ -52,19 +55,79 @@ func DefaultCommand(model string) []string {
 	return argv
 }
 
+// DefaultExploreCommand lets the Claude Code CLI read the folder it is started in, and nothing
+// else: only the three read-only file tools, no shell, no editing, no MCP servers. --restricted is
+// what keeps those tools inside that folder: without it a codebase whose text talks the model
+// into it could have files elsewhere on the machine read and repeated in the answer. (Checked
+// against the real CLI: a read one folder up is refused.)
+func DefaultExploreCommand(model string) []string {
+	argv := []string{"claude", "-p", "--output-format", "json", "--tools", "Read,Grep,Glob", "--restricted", "--strict-mcp-config", "--no-session-persistence"}
+	if model != "" {
+		argv = append(argv, "--model", model)
+	}
+	return argv
+}
+
+// Harness returns the command line for a known agent harness: how to give it one prompt and get
+// one answer back, with its tools off where the harness has such a switch. All of them read the
+// prompt from stdin: an argument has a length limit that an advice prompt exceeds, and cmd.exe,
+// which runs the .cmd files npm installs on Windows, would read its text as commands.
+// Only the claude entry has been run by this project; the rest follow each tool's documented
+// non-interactive mode and may need adjusting with jm agent set -command.
+func Harness(name, model string) (argv []string, ok bool) {
+	withModel := func(argv []string, flag string) []string {
+		if model != "" && flag != "" {
+			return append(argv, flag, model)
+		}
+		return argv
+	}
+	switch name {
+	case "claude":
+		return DefaultCommand(model), true
+	case "codex":
+		return withModel([]string{"codex", "exec", "--skip-git-repo-check"}, "-m"), true // prompt on stdin
+	case "gemini":
+		return withModel([]string{"gemini"}, "-m"), true
+	case "opencode":
+		return withModel([]string{"opencode", "run"}, "-m"), true
+	}
+	return nil, false
+}
+
+// Harnesses lists the preset names.
+func Harnesses() []string { return []string{"claude", "codex", "gemini", "opencode"} }
+
+// Explorer is a client that can also be let loose, read-only, on a folder.
+type Explorer interface {
+	// CanExplore says whether an explore command is configured, so a caller can find out without
+	// spending a call from the daily limit on the answer.
+	CanExplore() bool
+	Explore(ctx context.Context, dir, system, prompt string) (string, error)
+}
+
 // New builds the client for the configured provider. getenv is os.Getenv in production.
 func New(a control.Agent, getenv func(string) string) (Client, error) {
 	timeout := time.Duration(a.TimeoutSec) * time.Second
 	switch a.Provider {
-	case control.ProviderSubscription:
+	case control.ProviderSubscription, control.ProviderCommand:
 		argv := a.Command
+		explore := a.ExploreCommand
 		if len(argv) == 0 {
 			argv = DefaultCommand(a.Model)
 		}
-		if _, err := exec.LookPath(argv[0]); err != nil {
-			return nil, fmt.Errorf("subscription agent command %q is not on PATH: install and sign in to it, or set another command with jm agent set -command", argv[0])
+		if len(explore) == 0 && argv[0] == "claude" {
+			explore = DefaultExploreCommand(a.Model)
 		}
-		return &cli{argv: argv, timeout: timeout}, nil
+		if _, err := exec.LookPath(argv[0]); err != nil {
+			return nil, fmt.Errorf("agent command %q is not on PATH: install and sign in to it, or set another with jm agent set -command / -harness", argv[0])
+		}
+		return &cli{argv: argv, explore: explore, timeout: timeout}, nil
+	case control.ProviderHTTP:
+		key := ""
+		if a.APIKeyEnv != "" {
+			key = getenv(a.APIKeyEnv) // optional: a local server needs none
+		}
+		return &chat{url: strings.TrimRight(a.URL, "/") + "/chat/completions", key: key, model: a.Model, http: &http.Client{Timeout: timeout}}, nil
 	case control.ProviderAPI:
 		key := getenv(a.APIKeyEnv)
 		if key == "" {
@@ -80,10 +143,45 @@ func New(a control.Agent, getenv func(string) string) (Client, error) {
 
 type cli struct {
 	argv    []string
+	explore []string
 	timeout time.Duration
 }
 
-func (c *cli) Describe() string { return "subscription via " + c.argv[0] }
+func (c *cli) Describe() string { return "the " + c.argv[0] + " command" }
+
+// maxArgPrompt is the longest prompt passed as a command-line argument. Systems cap the length
+// of a command line (some at 8191 characters), so longer prompts need a harness that reads stdin.
+const maxArgPrompt = 6000
+
+// place puts the prompt where the command wants it: in place of a {prompt} argument, or on stdin.
+func place(argv []string, prompt string) (out []string, stdin string, err error) {
+	out = make([]string, len(argv))
+	used := false
+	for i, a := range argv {
+		if strings.Contains(a, "{prompt}") {
+			a, used = strings.ReplaceAll(a, "{prompt}", prompt), true
+		}
+		out[i] = a
+	}
+	if !used {
+		return out, prompt, nil
+	}
+	if len(prompt) > maxArgPrompt {
+		return nil, "", fmt.Errorf("the prompt is %d characters, too long to pass to %s as an argument; use a command that reads the prompt from stdin (no {prompt} in it)", len(prompt), argv[0])
+	}
+	return out, "", nil
+}
+
+// Explore runs the harness inside dir with its read-only file tools on. It is only ever called
+// by an explicit operator command, never by the background service.
+func (c *cli) CanExplore() bool { return len(c.explore) > 0 }
+
+func (c *cli) Explore(ctx context.Context, dir, system, prompt string) (string, error) {
+	if len(c.explore) == 0 {
+		return "", errors.New("this agent has no read-only explore command configured (jm agent set -explore-command \"...\")")
+	}
+	return c.run(ctx, c.explore, dir, system, prompt)
+}
 
 // scrubbed returns the environment without variables that would switch a signed-in CLI over to
 // API-key billing, or make it think it is nested inside another agent session.
@@ -102,18 +200,29 @@ func scrubbed(environ []string) []string {
 }
 
 func (c *cli) Ask(ctx context.Context, system, prompt string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
-	defer cancel()
 	// An empty folder of its own: the CLI finds no project files, instructions or settings there.
 	dir, err := os.MkdirTemp("", "jm-agent-*")
 	if err != nil {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	cmd := exec.CommandContext(ctx, c.argv[0], c.argv[1:]...)
+	return c.run(ctx, c.argv, dir, system, prompt)
+}
+
+func (c *cli) run(ctx context.Context, argv []string, dir, system, prompt string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	argv, stdin, err := place(argv, system+"\n\n"+prompt)
+	if err != nil {
+		return "", err
+	}
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	if ext := strings.ToLower(filepath.Ext(cmd.Path)); stdin == "" && (ext == ".cmd" || ext == ".bat") {
+		return "", fmt.Errorf("%s is a batch file, and cmd.exe would read the prompt's text as commands: use a command that reads the prompt from stdin (no {prompt} in it)", c.argv[0])
+	}
 	cmd.Dir = dir
 	cmd.Env = scrubbed(os.Environ())
-	cmd.Stdin = strings.NewReader(system + "\n\n" + prompt)
+	cmd.Stdin = strings.NewReader(stdin)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &capped{w: &stdout, left: 1 << 20}, &capped{w: &stderr, left: 64 << 10}
 	cmd.WaitDelay = 5 * time.Second
@@ -215,7 +324,7 @@ func (a *api) once(ctx context.Context, body []byte) (text string, retry bool, e
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &e)
-		msg := fmt.Errorf("API returned %d %s: %s", resp.StatusCode, e.Error.Type, e.Error.Message)
+		msg := fmt.Errorf("API returned %d %s: %s", resp.StatusCode, e.Error.Type, without(e.Error.Message, a.key))
 		switch {
 		case resp.StatusCode == 401 || resp.StatusCode == 403:
 			return "", false, fmt.Errorf("%w (check the key in the configured environment variable)", msg)
@@ -252,6 +361,86 @@ func (a *api) once(ctx context.Context, body []byte) (text string, retry bool, e
 	return sb.String(), false, nil
 }
 
+// --- http provider: an OpenAI-compatible chat-completions endpoint ---
+
+type chat struct {
+	url, key, model string
+	http            *http.Client
+}
+
+func (c *chat) Describe() string { return "http endpoint " + ShowURL(c.url) + ", model " + c.model }
+
+var reUserInfo = regexp.MustCompile(`//[^/?#]*@`)
+
+// ShowURL is an endpoint's address without a name, password or query, which may hold a credential.
+func ShowURL(s string) string {
+	s, _, _ = strings.Cut(s, "?")
+	return reUserInfo.ReplaceAllString(s, "//")
+}
+
+// without removes a key from text: servers repeat the key they refused, and errors are stored.
+func without(s, key string) string {
+	if key == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, key, "[key]")
+}
+
+func (c *chat) Ask(ctx context.Context, system, prompt string) (string, error) {
+	body, err := json.Marshal(map[string]any{
+		"model": c.model,
+		"messages": []map[string]string{
+			{"role": "system", "content": system},
+			{"role": "user", "content": prompt},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url, bytes.NewReader(body))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.key)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		var ue *url.Error // its text repeats the address
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return "", fmt.Errorf("could not reach %s: %w", ShowURL(c.url), err)
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return "", err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("%s returned %d: %s", ShowURL(c.url), resp.StatusCode, firstLine(without(string(raw), c.key)))
+	}
+	var m struct {
+		Choices []struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
+				Content string `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := json.Unmarshal(raw, &m); err != nil || len(m.Choices) == 0 {
+		return "", errors.New("the endpoint's answer is not a chat completion (is the URL the base address ending in /v1?)")
+	}
+	if m.Choices[0].FinishReason == "length" {
+		return "", errors.New("the answer was cut off at the model's output limit")
+	}
+	if strings.TrimSpace(m.Choices[0].Message.Content) == "" {
+		return "", errors.New("the endpoint answered with no text")
+	}
+	return m.Choices[0].Message.Content, nil
+}
+
 // --- shared ---
 
 type capped struct {
@@ -267,10 +456,21 @@ func (c *capped) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Plain replaces what a terminal would act on, or what hides text, by spaces. A model's words and a
+// server's errors are other people's text, and they are printed.
+func Plain(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
 func firstLine(ss ...string) string {
 	for _, s := range ss {
 		if s = strings.TrimSpace(s); s != "" {
-			line, _, _ := strings.Cut(s, "\n")
+			line, _, _ := strings.Cut(Plain(s), "\n")
 			return line[:min(len(line), 300)]
 		}
 	}

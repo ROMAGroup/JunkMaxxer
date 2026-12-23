@@ -519,7 +519,7 @@ func Apply(env Env, p Proposal, st State, force bool) (Entry, error) {
 	if class == ClassCanary && env.Measure != nil {
 		var ok bool
 		if before, ok = env.Measure(); !ok || len(before) == 0 {
-			e.Status, e.Detail = Failed, "the canary command failed before the change, so there is nothing to compare against"
+			e.Status, e.Detail = Failed, "the canary command failed before the change, or other work left no room for it, so there is nothing to compare against"
 			return record(env.Home, e)
 		}
 		e.BeforeMs = max(int64(stats.Median(before)), 1)
@@ -551,7 +551,7 @@ func Apply(env Env, p Proposal, st State, force bool) (Entry, error) {
 	e.Status = RolledBack
 	switch {
 	case !ok || len(after) == 0:
-		e.Detail = "the canary command failed after the change"
+		e.Detail = "the canary command failed after the change, or other work left no room for it"
 	case !rules.Keep(e.BeforeMs, e.AfterMs, MinGainPct):
 		e.Detail = fmt.Sprintf("the canary was not at least %d%% faster", MinGainPct)
 	default:

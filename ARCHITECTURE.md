@@ -32,7 +32,7 @@ OpenFang is treated as an example integration host, like any other MCP-capable h
 ## Components
 
 ```
-cmd/jm/                 CLI (setup, report, judge, box, lab, on, off, agent, daemon, evolve, check, directive, env, exec, tune, bench, probe, hwtest, cache, version, context, policy, status, size, prepare, grade, verify, plan, run, clean, work, queue, msg, mcp)
+cmd/jm/                 CLI (setup, deploy, join, devices, remote, report, judge, box, lab, on, off, agent, daemon, evolve, check, directive, env, exec, tune, bench, probe, hwtest, cache, version, context, policy, status, size, prepare, grade, verify, plan, run, clean, work, queue, msg, mcp)
 internal/directive/     the directive and its rules; SHA-256 lock + doc-quote + no-dependency tests
 internal/govern/        job/thread-pool caps for build/test tools, derived from the policy RAM budget
 internal/meter/         run one command: log to file (capped), keep tail in memory, wall/CPU time, diagnosis
@@ -53,6 +53,7 @@ internal/grade/         prepare / grade / verify pipeline, receipts
 internal/task/          task manifest, validation, feasibility verdict (plan)
 internal/chunk/         split source, run chunks with journal/resume, budget/claim enforcement, reduce step
 internal/planner/       assesses a task against policy, runs it if feasible
+internal/share/         one RAM budget for all governed commands at once: ledger, waiting in order, leases
 internal/work/          experiment areas: protected by default, explicit disposable marking, token-confirmed cleanup
 internal/coord/         coordination board: task queue with leases, dependencies, messages
 internal/mcp/           MCP stdio server; agent and operator roles
@@ -61,15 +62,22 @@ internal/control/       control.json: the master switch, the agent switch, servi
 internal/daemon/        the always-running service loop: single instance, heartbeat, stop request, one cycle
 internal/watch/         detection: a timed micro-sample plus JunkMaxxer's own records -> findings
 internal/evolve/        correction: closed action list, bounds, canary keep/rollback, signed journal
-internal/agent/         one-question model client: subscription CLI or Messages API; no tools; daily call limit
+internal/agent/         one-question model client: subscription CLI, Messages API, any harness as a command, or an OpenAI-compatible endpoint; no tools where the preset can switch them off (Claude); daily call limit
 internal/autostart/     per-user sign-in launchers as data (Windows Startup, systemd user, launchd agent)
 internal/report/        jm report: one snapshot of JM_HOME rendered as an ASCII dashboard, a self-contained HTML page, JSON, or a columnar delta format for models
+internal/tui/           jm ui: which section is open, what each key does, which rows to draw; pure, no terminal needed to test it
+internal/term/          single-key input through a one-shot host helper (PowerShell or stty), as data; refuses anything that is not a terminal
 internal/sandbox/       where judged commands run: directly, or each in a container that never sees JM_HOME
 internal/judge/         file spool between agents and the judge; lab and gate runs routed through the sandbox
 internal/stats/         how timings are compared everywhere: robust statistic, permutation test, sequential plan, equivalence, power estimate
+internal/advise/        jm advise: context pack for an agent, software and hardware advice (rules + model), env allowlist, screening
+internal/link/          the paired connection between two computers: code, TLS bound to it, framed messages
+internal/remote/        jm remote: the device's service calls this computer; commands, checked and undoable file writes, log, update
+internal/deploy/        jm deploy / join / devices: per-platform binaries, chunked resumable transfer, stick, ssh, crash-safe install, closed task list
 internal/lab/           jm lab: targets, profile -> inefficiencies, sequential A/B experiments, queue planning, signed history
 internal/gate/          jm check: seal, scans, proof audit, vectors, parallel runs, signed receipt
-proofs/                 Lean 4 project: Budget, Ledger, Switch, Evolve, Lease; Vectors (generator); Audit
+proofs/                 Lean 4 project: Budget, Ledger, Switch, Evolve, Lease, Transfer, Install, Session, Remote, Share; Vectors (generator); Audit
+tools/mutate/           breaks the decision core in small ways and counts which breaks the checks miss
 tools/gzipchunk/        example chunk command (gzip every file in {in} into {out})
 ```
 
@@ -220,6 +228,20 @@ Variables the user already set are never overridden (case-insensitive match) and
 
 `exec` is CLI only. The MCP agent role gets the read-only `jm_env` and `jm_directive`, not command execution, so the existing boundary holds: agent-role MCP cannot run tasks.
 
+### Several agents at once (`internal/share`, `jm share`)
+
+**Cause:** a command sized from the whole RAM budget is only right when it is alone. Two of them need twice the budget, and the excess goes to swap.
+
+**What it does:** before it starts, `jm exec` enters jobs x MB per job in `JM_HOME/share/ledger.json`. The next command starts with the jobs that still fit. If not even one fits it waits in order of arrival, prints who holds the RAM, and after `-wait` (default 1 minute) starts with one job anyway. `jm bench`, `jm tune`, an explicit `-jobs` and the service's canary keep their job count and wait for all of it; bench, tune and the canary give up instead of measuring beside other work. `jm run`, `jm remote run` and nested commands take part too: what a governed command starts takes from that command's share, by the same rule in a ledger of its own (`share/in-<token>.json`), so it cannot wait for the outer one and all inner ones together stay inside its claim (an inner one with a count of its own, `-jobs` or `jm bench`, keeps that count, and one that has waited too long starts anyway). Each job of a `jm run` passes on one job. Inside another command the default for `-per-job-mb` is what that command declared. `-raw` takes no part.
+
+**A crash** releases nothing by itself: entries are renewed every 5 s and stop counting after 45 s (longer than a lock left by a killed process can hold up a renewal). If the ledger cannot be used, the command runs as before and says so.
+
+**Limits:** it counts what commands declare, not what they use, and does not see programs started without `jm`. A computer that slept can start one command too many before the others renew their entries. An agent container (`jm box`) is not entered.
+
+**Measured (2026-12-22, 24 threads, 9 GB free):** three builds at once, 1024 MB budget, 128 MB per job. Peak 2880 MB before, 960 MB after. All three were done after about 1.4 s before and 4 s after: this machine had RAM to spare, so queueing only cost time here. The gain is for machines where the excess would swap, and that case is **not measured yet** (it needs a pressure test). Entering and leaving the ledger adds about 45 ms to a command.
+
+**Turn it off:** `-wait 0` never waits. If commands queue although RAM is free, the declared numbers are too careful: give the real `-per-job-mb`, or raise `jm policy set -ram-mb`.
+
 ## Measuring the machine (`jm probe`, `jm tune`, `jm hwtest`)
 
 "Don't guess hardware state" needs a way to measure it. These three stay inside the portability rule: no OS counters, no OS-specific code. They run work and time it, so they measure what the hardware does rather than asking the OS to describe it.
@@ -326,8 +348,8 @@ JunkMaxxer explicitly provides context to the working agent so the agent underst
 The MCP server exposes tools over stdio (`jm mcp -role agent|operator`). The same protocol can be used by OpenFang or any other MCP host.
 
 - **Every role**: `initialize` returns `instructions` carrying the directive, its rules and its hash. The first tool listed is `jm_directive`.
-- **Agent role** (`jm mcp -role agent`): `jm_directive`, `jm_env`, `jm_cache` (read-only), `jm_context`, `jm_status`, `jm_size`, `jm_plan`, `jm_work_new`, `jm_queue_*`, `jm_msg_*`. Safe for working agents. It cannot run tasks, grade, or delete.
-- **Operator role** (`jm mcp -role operator`): adds `jm_prepare`, `jm_grade`, `jm_verify`, `jm_run`, and `jm_clean` (dry-run by default; apply requires confirm token). Grading feedback is an oracle on hidden tests, so this role must never reach an agent.
+- **Agent role** (`jm mcp -role agent`): `jm_directive`, `jm_env`, `jm_cache` (read-only), `jm_context`, `jm_status`, `jm_size`, `jm_plan`, `jm_work_new`, `jm_queue_*`, `jm_msg_*`, `jm_advise`. Safe for working agents. It cannot run tasks, grade, or delete.
+- **Operator role** (`jm mcp -role operator`): adds `jm_prepare`, `jm_grade`, `jm_verify`, `jm_run`, `jm_advise_ask` (one model call) and `jm_clean` (dry-run by default; apply requires confirm token). Grading feedback is an oracle on hidden tests, so this role must never reach an agent.
 
 Safety boundaries:
 - Tool results do not include hidden test output, or the location of the JunkMaxxer home.
@@ -343,7 +365,7 @@ Operator guide: `SERVICE.md`. The design in brief:
 - **One loop, two switches.** `daemon.Run` ticks every 5 s: it reads `control.json`, honors a stop request, and when JunkMaxxer is on and the interval has passed, runs one `Cycle` (sample -> detect -> plan -> apply). A damaged control file is treated as off. One instance per `JM_HOME`: `status.json` holds a random token and a heartbeat with a 90 s lease.
 - **Detection measures, it does not read counters.** `watch.Measure` hashes on one core for 0.1 s and does three small synced writes; findings compare that with the machine's own history (median baseline, three bad samples in a row) and with JunkMaxxer's records (policy, hardware-test reports, bench ledgers, tune profiles).
 - **Correction is a closed, bounded list** (`evolve.Validate`). The proposer, rule or model, supplies only an action name and integers. Classes decide what evidence is needed: `self` (expires or affects only the watcher), `measured` (moves a setting to a hardware-test value), `canary` (kept only if `rules.Keep` holds on the operator's benchmark, timed by this process before and after; otherwise undone), `operator` (advice).
-- **The agent is a proposer, nothing more.** `agent.Ask` gives a model no tools; `evolve.ParseAgent` discards anything outside the list, the bounds or the input's findings. The subscription provider runs a signed-in CLI in an empty folder with API-key variables scrubbed. The API provider uses `net/http` directly rather than the official SDK, because `go.mod` is locked to zero dependencies.
+- **The agent is a proposer, nothing more.** `agent.Ask` gives a model no tools (other vendors' CLIs keep their own, see ADVISE.md); `evolve.ParseAgent` discards anything outside the list, the bounds or the input's findings. The subscription provider runs a signed-in CLI in an empty folder with API-key variables scrubbed. The API provider uses `net/http` directly rather than the official SDK, because `go.mod` is locked to zero dependencies.
 - **The throttle reaches real work through `govern`.** `control.ActiveThrottle` is read by `jm env`/`exec`/`bench`; `govern.Build` scales policy- and profile-derived job counts with `rules.Throttle` and says so in the plan's notes. An explicit `-jobs` is not scaled.
 
 Limits: the probe cannot tell heat from contention; a throttle is not canary-tested (it expires instead); with no canary configured, no setting that affects running work is ever changed automatically.
@@ -366,6 +388,12 @@ Limits: the interval is a bootstrap, approximate at 5 to 10 runs. Five runs a si
 Operator and agent guide: `LAB.md`. `internal/lab` has three parts. `ProfileTarget` runs a workload about six times and `Diagnose` (pure, table-tested) turns the numbers into inefficiencies. `Try` judges a variant: correctness first, then timed runs interleaved with the baseline until the target's `stats.Plan` reaches a verdict or runs out. `Plan` puts hypotheses on the coordination board; other agents claim them and return modified copies through the MCP tool `jm_lab_try`. Agents coordinate through the queue rather than by conversation because a queue costs nothing while nobody is working.
 
 The diagnosis withholds findings that rest on small time differences when timings are noisy; that rule came from the first real profile, which read a deterministic program's 30% run-to-run swing as a cold start.
+
+## Advice (`jm advise`)
+
+Operator and agent guide: `ADVISE.md`. `internal/advise` builds a context `Pack` (machine, target, profile, inefficiencies, experiment history, a survey of the files) with every path replaced, and produces `Advice` in two lists: software (the program does less) and hardware (settings for this machine). Built-in rules always run; if the agent is on, one model call adds items specific to the program. The model's answer is data: it is parsed into fixed fields, clipped, redacted and screened against the repository's safety rules, and an environment setting survives only if `CheckEnv` finds it on the allowlist. That check runs again in `Load` and in `Try`, so a stored file edited by hand gains nothing. `Try` hands settings experiments to `lab.Try`; verdicts from the lab's history (settings by their values, modified copies by a label equal to the item's id) are attached when advice is loaded. Nothing in the package changes the machine or the program, and the background service does not call it.
+
+Over MCP, `jm_advise` (every role) returns the pack and the current advice without calling a model; `jm_advise_ask` (operator) makes the call. Letting a harness read the program's folder (`-explore`) is a command-line option only.
 
 ## Reports and isolation
 
@@ -400,6 +428,8 @@ Running the checks together is where time is saved: the receipt records both the
 **Measured (2026-12-20, `jm bench`):** governing `go test` on a workload that fits in RAM. 2 jobs at the 1536 MB/job default: 3.2x slower than ungoverned. 12 jobs at `-per-job-mb 256`: equal to ungoverned (-0.6%). Governing protects against thrash; it is not free when there is no thrash, so size `-per-job-mb` to the workload. Details in `NOTES.md`.
 
 **Measured (2026-12-21, `jm hwtest -scale standard -allow-pressure -run`, 32 GB NVMe laptop):** all eight phases ran. The memory ramp's first version missed the knee on a machine with a fast pagefile and was fixed from the recorded data; see the status section of `HARDWARE_TEST.md`. The background service idles at about 11 MB resident and a watch cycle costs about 0.15 s of one core.
+
+**Measured (2026-12-21, `jm deploy`, both ends on one Windows 11 computer over 127.0.0.1):** the receiving side of an install without setup used 109 ms of CPU, 17 MB of RAM at peak and 2.4 s. Not measured: a real cable or a low-spec device.
 
 **Measured (2026-12-21, `jm check`):** with Lean installed the gate reaches PASS; the proof build is a few seconds, so the Go tests set the wall time.
 

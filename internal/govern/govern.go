@@ -63,6 +63,9 @@ type Options struct {
 	// explicit -jobs is the operator's own choice and is not scaled.
 	CapPct int
 	CapWhy string
+	// ShareJobs, when positive, is what the commands already running left of the RAM budget
+	// (internal/share). It only lowers the count.
+	ShareJobs int
 }
 
 // Build derives the plan. pol is nil when there is no usable policy; environ is the current
@@ -100,6 +103,10 @@ func Build(pol *policy.Policy, policyErr error, opt Options, environ []string) P
 			p.Notes = append(p.Notes, fmt.Sprintf("jobs lowered from %d to %d by the JunkMaxxer service: %s (jm evolve shows it; jm off or -jobs N overrides)", p.Jobs, capped, opt.CapWhy))
 			p.Jobs = capped
 		}
+	}
+	if opt.ShareJobs > 0 && opt.ShareJobs < p.Jobs {
+		p.Notes = append(p.Notes, fmt.Sprintf("jobs lowered from %d to %d: other governed commands hold the rest of the RAM budget (jm share lists them)", p.Jobs, opt.ShareJobs))
+		p.Jobs = opt.ShareJobs
 	}
 	// Leave one CPU for the agent/editor/OS, then share the rest between jobs.
 	p.ThreadsPerJob = max((cpus-1)/p.Jobs, 1)

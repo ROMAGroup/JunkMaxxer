@@ -17,6 +17,40 @@ The dashboard leads with one status line (both switches, whether the service is 
 
 `-html -out FILE` refuses a path inside `JM_HOME` (other than `JM_HOME/report/`) and any path protected in `policy.json`.
 
+## Walking through it: `jm ui`
+
+The dashboard is about 80 lines on a machine with a few records, so it scrolls out of a terminal. `jm ui` is the same content with keys. `jm ui -section alerts` opens one section; `?` shows this list inside it.
+
+| Key | What it does |
+|---|---|
+| `1..9 0` | open that section |
+| `right l Tab` | next section |
+| `left h Shift-Tab` | previous section |
+| `down j` | scroll down one line |
+| `up k` | scroll up one line |
+| `Space PgDn f` | one page down |
+| `PgUp b` | one page up |
+| `Home g` | top of the section |
+| `End G` | end of the section |
+| `/` | find text in this section; Enter searches, Esc cancels |
+| `n` | next match |
+| `N` | previous match |
+| `w` | wrap: show text that was cut with ".." in full, or cut it again |
+| `r` | read the records again now (they are also re-read when they change) |
+| `o` | switch JunkMaxxer on or off (asks first) |
+| `a` | switch the agent on or off (asks first) |
+| `e` | write the report as a web page and show its path |
+| `Ctrl-L` | draw the screen again |
+| `?` | this help; any key closes it |
+| `Esc` | clear the search |
+| `q Ctrl-C` | quit |
+
+It opens with whatever is recorded, reads the records again when one of them changes (a look at names, sizes and times every 5 seconds) and at least once a minute, and sends only the rows that changed to the terminal. The two switches are the only settings it can change; each asks first, and pressing the same key again undoes it (`jm on`, `jm off`, `jm agent on`, `jm agent off` do the same). Nothing heavy can be started from it.
+
+**Single keys need a helper the machine already has**, because this toolkit has no OS-specific code: Windows PowerShell for a Windows console, `stty` for Unix terminals and Git Bash. It runs once to change the keyboard mode and once to put it back. Where neither works, and with `-lines`, `jm ui` prints a screen, takes a key, a section name or `/text`, and Enter. With the input or output redirected it prints the plain dashboard and exits.
+
+If `jm ui` is killed outright (not `q`, `Ctrl-C` or a closed window), the shell may be left without echo: type `stty sane` and Enter, or open a new window. Colour is off with `-color=false` or when `NO_COLOR` is set.
+
 ## The agent format
 
 A model pays for every byte of a status report on every call, so this format says each thing once: column names once per section instead of keys on every record, nothing for values at their default, and no legend in the payload. On the test fixture (a machine using every subsystem) it is about a fifth of the size of the same snapshot as indented JSON; the test `TestAgentFormatIsHalfTheJSONAndAnUnchangedMachineCostsAFewBytes` holds it to at most half.

@@ -19,6 +19,7 @@ import (
 
 	"junkmaxxer/internal/policy"
 	"junkmaxxer/internal/proc"
+	"junkmaxxer/internal/rules"
 	"junkmaxxer/internal/store"
 	"junkmaxxer/internal/task"
 )
@@ -420,11 +421,11 @@ func (l *ledger) take(n int64) error {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	total := l.inUse + n
+	held := l.inUse
 	if l.shared {
-		total += l.outTotal
+		held += l.outTotal
 	}
-	if total > l.scratch {
+	if total := held + n; !rules.Admit(held, n, l.scratch) {
 		return fmt.Errorf("working space %s would exceed the scratch budget of %s", task.Human(total), task.Human(l.scratch))
 	}
 	l.inUse += n
@@ -443,9 +444,9 @@ func (l *ledger) addOutput(n int64) error {
 	defer l.mu.Unlock()
 	total := l.outTotal + n
 	switch {
-	case l.shared && l.scratch > 0 && total+l.inUse > l.scratch:
+	case l.shared && !rules.Admit(l.inUse+l.outTotal, n, l.scratch):
 		return fmt.Errorf("outputs reached %s with %s of input copies held, over the scratch budget of %s", task.Human(total), task.Human(l.inUse), task.Human(l.scratch))
-	case !l.shared && l.outLimit > 0 && total > l.outLimit:
+	case !l.shared && !rules.Admit(l.outTotal, n, l.outLimit):
 		return fmt.Errorf("outputs reached %s, over the output budget of %s", task.Human(total), task.Human(l.outLimit))
 	}
 	l.outTotal = total
