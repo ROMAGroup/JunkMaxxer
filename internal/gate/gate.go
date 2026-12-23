@@ -105,6 +105,25 @@ var RequiredTheorems = []string{
 	"JunkMaxxer.Evolve.settle_le", "JunkMaxxer.Evolve.run_le", "JunkMaxxer.Evolve.slow_below",
 	"JunkMaxxer.Evolve.scaled_le", "JunkMaxxer.Evolve.throttle_pos", "JunkMaxxer.Evolve.throttle_le",
 	"JunkMaxxer.Lease.live_holder_keeps", "JunkMaxxer.Lease.steal_only_after_expiry", "JunkMaxxer.Lease.fresh_is_live",
+	"JunkMaxxer.Transfer.chunks_cover", "JunkMaxxer.Transfer.chunk_inside", "JunkMaxxer.Transfer.chunkLen_bounds",
+	"JunkMaxxer.Transfer.sumLen_eq", "JunkMaxxer.Transfer.chunks_total", "JunkMaxxer.Transfer.recv_sound",
+	"JunkMaxxer.Transfer.only_promised_bytes", "JunkMaxxer.Transfer.recv_keeps", "JunkMaxxer.Transfer.progress_kept",
+	"JunkMaxxer.Transfer.good_chunk_lands", "JunkMaxxer.Transfer.finishes", "JunkMaxxer.Transfer.retry_ends",
+	"JunkMaxxer.Transfer.retry_patient", "JunkMaxxer.Install.reach_inv", "JunkMaxxer.Install.always_a_working_copy",
+	"JunkMaxxer.Install.never_runs_junk", "JunkMaxxer.Install.recovery_ends", "JunkMaxxer.Install.update_lands",
+	"JunkMaxxer.Install.first_install_lands", "JunkMaxxer.Install.in_place_is_stable", "JunkMaxxer.Install.interrupted_update_undone",
+	"JunkMaxxer.Session.next_closed", "JunkMaxxer.Session.closed_stays", "JunkMaxxer.Session.first_step",
+	"JunkMaxxer.Session.proof_comes_first", "JunkMaxxer.Session.chunk_needs_manifest", "JunkMaxxer.Session.install_needs_complete",
+	"JunkMaxxer.Remote.off_is_off", "JunkMaxxer.Remote.never_without_grant", "JunkMaxxer.Remote.grant_not_transferable",
+	"JunkMaxxer.Remote.needs_all", "JunkMaxxer.Remote.writeOK_iff", "JunkMaxxer.Remote.unseen_change_survives",
+	"JunkMaxxer.Remote.write_lands", "JunkMaxxer.Remote.undo_restores", "JunkMaxxer.Remote.pause_pos",
+	"JunkMaxxer.Remote.pause_le", "JunkMaxxer.Remote.idle_is_slow",
+	"JunkMaxxer.Share.separate_budgets_overshoot", "JunkMaxxer.Share.room_fits", "JunkMaxxer.Share.room_le_want",
+	"JunkMaxxer.Share.room_over", "JunkMaxxer.Share.patient_fits", "JunkMaxxer.Share.alone_starts",
+	"JunkMaxxer.Share.waits_only_when_full", "JunkMaxxer.Share.waiting_ends",
+	"JunkMaxxer.Share.never_more_than_asked", "JunkMaxxer.Share.no_overtaking", "JunkMaxxer.Share.late_is_least",
+	"JunkMaxxer.Share.total_append", "JunkMaxxer.Share.lateMB_append", "JunkMaxxer.Share.machine_within_budget",
+	"JunkMaxxer.Share.machine_never_over",
 }
 
 var standardAxioms = []string{"propext", "Classical.choice", "Quot.sound"}
@@ -770,6 +789,27 @@ func Vectors(ctx context.Context, root string, look func(string) (string, error)
 		return 0, err
 	}
 	return strings.Count(text, "\n"), store.WriteFileAtomic(filepath.Join(proofs, "vectors.source"), []byte("lean\n"), 0o644)
+}
+
+// Proofs is the fast first pass, for use while a decision is still being designed: the proofs, and
+// the agreement between the Lean definitions and the Go functions, without vet or the test suite.
+// It signs nothing: it finds mistakes early and is no substitute for Run.
+func Proofs(ctx context.Context, root string, look func(string) (string, error)) []Check {
+	agree := Check{Name: "agreement"}
+	var proofs []Check
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() { defer wg.Done(); proofs = checkProofs(ctx, where{}, root, look) }()
+	t := time.Now()
+	out, err := run(ctx, root, "go", "test", "-count=1", "./internal/rules")
+	agree.Seconds = time.Since(t).Seconds()
+	if err != nil {
+		agree.Status, agree.Summary, agree.Details = Fail, "the Go decisions do not match the Lean definitions", lastLines(out, 20)
+	} else {
+		agree.Status, agree.Summary = Pass, "the Go decisions give Lean's answer on every committed vector"
+	}
+	wg.Wait()
+	return append(append([]Check{scanLean(root)}, proofs...), agree)
 }
 
 // Run performs the whole check and writes a signed receipt.

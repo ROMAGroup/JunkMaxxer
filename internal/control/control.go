@@ -14,6 +14,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"junkmaxxer/internal/rules"
@@ -30,6 +31,12 @@ const (
 	ProviderSubscription = "subscription"
 	// ProviderAPI calls the Claude Messages API with a key read from an environment variable.
 	ProviderAPI = "api"
+	// ProviderCommand runs any other agent harness or model CLI (Command is required). The
+	// prompt goes to its stdin, or replaces a {prompt} argument if the command has one.
+	ProviderCommand = "command"
+	// ProviderHTTP posts to a chat-completions endpoint of the widely used OpenAI-compatible
+	// shape (URL is required): local model servers and most gateways speak it.
+	ProviderHTTP = "http"
 )
 
 // Bounds for settings. The service clamps to these, so no edit (by a person or by the agent) can
@@ -56,6 +63,14 @@ type Agent struct {
 	APIKeyEnv      string `json:"api_key_env,omitempty"`
 	MaxCallsPerDay int64  `json:"max_calls_per_day"`
 	TimeoutSec     int64  `json:"timeout_sec,omitempty"`
+	// URL is the http provider's base address, for example http://localhost:11434/v1.
+	URL string `json:"url,omitempty"`
+	// Harness records which preset Command came from (claude, codex, gemini, opencode), if any.
+	Harness string `json:"harness,omitempty"`
+	// ExploreCommand, when set, is a command line that lets the harness READ a codebase it is
+	// started in (jm advise -explore). It must not be able to change files. Empty means the
+	// built-in read-only form for the Claude Code CLI, when that is the harness in use.
+	ExploreCommand []string `json:"explore_command,omitempty"`
 }
 
 // Canary is the operator's benchmark: a command whose wall time decides whether a change that
@@ -112,10 +127,18 @@ func (c Control) normalize() (Control, error) {
 	c.Agent.TimeoutSec = rules.Clamp(c.Agent.TimeoutSec, 10, 900)
 	switch c.Agent.Provider {
 	case ProviderSubscription, ProviderAPI:
+	case ProviderCommand:
+		if len(c.Agent.Command) == 0 {
+			return c, errors.New("agent provider \"command\" needs a command line (jm agent set -command \"...\" or -harness NAME)")
+		}
+	case ProviderHTTP:
+		if !strings.HasPrefix(c.Agent.URL, "http://") && !strings.HasPrefix(c.Agent.URL, "https://") {
+			return c, errors.New("agent provider \"http\" needs -url, the base address of a chat-completions endpoint (for example http://localhost:11434/v1)")
+		}
 	case "":
 		c.Agent.Provider = ProviderSubscription
 	default:
-		return c, fmt.Errorf("agent provider %q: want %q or %q", c.Agent.Provider, ProviderSubscription, ProviderAPI)
+		return c, fmt.Errorf("agent provider %q: want %q, %q, %q or %q", c.Agent.Provider, ProviderSubscription, ProviderAPI, ProviderCommand, ProviderHTTP)
 	}
 	if c.Agent.APIKeyEnv == "" {
 		c.Agent.APIKeyEnv = DefaultAPIKeyEnv

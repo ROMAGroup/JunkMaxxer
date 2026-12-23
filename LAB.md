@@ -95,6 +95,9 @@ prints a rough "smallest speed-up an experiment here should catch" for each targ
 
 ## How agents work together on it
 
+An agent starting on a target reads `jm_advise` first (`jm advise N -context` from a shell): the
+machine, the profile, every past verdict and the current advice in one call. See `ADVISE.md`.
+
 JunkMaxxer does not hold a conversation with other agents. That would cost tokens while nothing
 is being measured. Instead:
 

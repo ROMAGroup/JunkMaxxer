@@ -335,3 +335,33 @@ func TestOperatorGuideCarriesTheLegendVerbatim(t *testing.T) {
 		t.Error("REPORT.md does not quote the agent format's legend exactly; copy it from `jm report -agent -legend`")
 	}
 }
+
+func TestScrubPathCatchesEverySpellingOfAFolder(t *testing.T) {
+	const dir = `C:\Users\someone\src\app`
+	for _, in := range []string{
+		`open C:\Users\someone\src\app\main.go failed`,
+		`open C:/Users/someone/src/app/main.go failed`,
+		`open c:\users\SOMEONE\src\app\main.go failed`, // Windows does not care about case
+		`open C:\Users\someone\src\app\ failed`,
+	} {
+		out := ScrubPath(in, dir, "TARGET")
+		if strings.Contains(strings.ToLower(out), "someone") || !strings.Contains(out, "TARGET") {
+			t.Errorf("%q -> %q", in, out)
+		}
+	}
+	if out := ScrubPath("a /srv/app/x and /srv/app again", "/srv/app/", "TARGET"); out != "a TARGET/x and TARGET again" {
+		t.Errorf("trailing slash: %q", out)
+	}
+	// A root would match every path in the text, and an empty path every position.
+	for _, root := range []string{"", "/", `C:\`, "C:"} {
+		if out := ScrubPath(`see C:\tmp and /tmp`, root, "X"); out != `see C:\tmp and /tmp` {
+			t.Errorf("root %q rewrote the text: %q", root, out)
+		}
+	}
+	if out := ScrubPath("short", `C:\a\very\long\path`, "X"); out != "short" {
+		t.Errorf("%q", out)
+	}
+	if out := Scrub(`read C:/JM/Home/policy.json`, `c:\jm\home`); out != "read JM_HOME/policy.json" {
+		t.Errorf("Scrub: %q", out)
+	}
+}

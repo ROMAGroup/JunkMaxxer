@@ -3,6 +3,7 @@ package lab
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -203,6 +204,43 @@ func TestHistoryRejectsEditedRecords(t *testing.T) {
 	os.WriteFile(p, []byte(strings.Replace(string(b), `"verdict":"slower"`, `"verdict":"faster"`, 1)), 0o600)
 	if h, forged, _ := History(l.Home, "app"); len(h) != 0 || forged != 1 {
 		t.Fatalf("an edited verdict must not be shown as genuine: %d good, %d forged", len(h), forged)
+	}
+}
+
+// Kinds is the list other packages build on (internal/advise keeps a rule per kind). It has to be
+// exactly what Diagnose can say: a kind missing from it would get no advice, and one that Diagnose
+// never reports would be advice nobody can reach.
+func TestKindsIsExactlyWhatDiagnoseReports(t *testing.T) {
+	reported := map[string]bool{}
+	for _, p := range []Profile{
+		{WarmSec: 0.05, ColdSec: 3},
+		{WarmSec: 2, ColdSec: 9, CPUPerWall: 3, OneThreadSec: 6, CPUs: 8},
+		{WarmSec: 10, ColdSec: 10, CPUPerWall: 0.2, OneThreadSec: 10, CPUs: 8},
+		{WarmSec: 10, ColdSec: 10, CPUPerWall: 7, OneThreadSec: 8, CPUs: 8},
+		{WarmSec: 10, ColdSec: 10, CPUPerWall: 7, OneThreadSec: 8, CPUs: 8, SpreadPct: 25},
+		{WarmSec: 10, ColdSec: 10, CPUPerWall: 1, OneThreadSec: 10.2, CPUs: 8},
+		{WarmSec: 10, ColdSec: 10, CPUPerWall: 6, OneThreadSec: 40, CPUs: 8, OutputMB: 200},
+	} {
+		for _, in := range Diagnose(p) {
+			reported[in.Kind] = true
+			if !slices.Contains(Kinds, in.Kind) {
+				t.Errorf("Diagnose reports %q, which Kinds does not list", in.Kind)
+			}
+		}
+	}
+	for _, k := range Kinds {
+		if !reported[k] {
+			t.Errorf("Kinds lists %q, which no profile here makes Diagnose report", k)
+		}
+	}
+	src, err := os.ReadFile("lab.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range regexp.MustCompile(`add\("([a-z-]+)"`).FindAllStringSubmatch(string(src), -1) {
+		if !slices.Contains(Kinds, m[1]) {
+			t.Errorf("lab.go reports %q, which Kinds does not list", m[1])
+		}
 	}
 }
 

@@ -86,6 +86,7 @@ func Build(home string, perJobMB int64) Report {
 			"jm hwtest          -> the full hardware test (operator): prints its plan; -run executes; recommends policy values from measurements.",
 			"jm directive       -> the directive (set in stone); every action must serve it.",
 			"jm lab profile N / jm lab try N -label L -dir <copy> -> optimize a program for this hardware: measured inefficiencies, then the lab (not you) times each change. Always change a copy.",
+			"jm advise N -context / jm advise N -show -> before optimizing a program: everything measured about it plus a survey of its code, and the advice written from that, split into changes for the program in general and settings for this machine only (MCP: jm_advise). Advice is hypotheses; the lab's verdict is the result.",
 			"jm report -agent [-since CURSOR] -> the machine's whole state in a compact form for you; pass the cursor back and unchanged sections are omitted (MCP: jm_report).",
 			"jm check           -> THE gate for your work: vet + tests + proofs together, signed receipt. Never edit tests or proofs to pass it (they are sealed); INCOMPLETE is not a pass.",
 			"jm daemon status   -> what the background service measured and found on this machine; jm evolve list -> what it proposed or changed. Operator-only: jm on/off, jm agent, jm evolve auto.",

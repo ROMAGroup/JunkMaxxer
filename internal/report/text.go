@@ -20,6 +20,7 @@ import (
 type TextOptions struct {
 	Width int  // columns; 0 means 100
 	Color bool // ANSI colour
+	Full  bool // wrap long text onto more lines instead of cutting it with ".."
 }
 
 const (
@@ -51,6 +52,7 @@ func p(s string) seg { return seg{s: s} }
 type screen struct {
 	w     int
 	color bool
+	full  bool
 	b     strings.Builder
 }
 
@@ -63,6 +65,14 @@ func (sc *screen) put(segs ...seg) {
 		plainLine.WriteString(g.s)
 	}
 	text, mark := plainLine.String(), ""
+	if sc.full && len(text) > sc.w {
+		// Nothing may be cut: continue on the next line, without the styling.
+		for ; len(text) > sc.w; text = text[sc.w:] {
+			sc.b.WriteString(strings.TrimRight(text[:sc.w], " ") + "\n")
+		}
+		sc.b.WriteString(strings.TrimRight(text, " ") + "\n")
+		return
+	}
 	if len(text) > sc.w {
 		text, mark = text[:sc.w-2], ".."
 	}
@@ -190,14 +200,22 @@ func (sc *screen) table(indent int, cols []column, rows [][]seg) {
 	sc.put(line...)
 	for _, r := range rows {
 		line = []seg{p(strings.Repeat(" ", indent))}
+		var more []string // what is left of the flex cell when nothing may be cut
 		for i := range cols {
 			g := seg{}
 			if i < len(r) {
 				g = r[i]
 			}
+			if sc.full && i == flex && len(g.s) > width[i] {
+				parts := wrap(g.s, width[i], math.MaxInt)
+				g.s, more = parts[0], parts[1:]
+			}
 			line = append(line, cell(i, g))
 		}
 		sc.put(line...)
+		for _, m := range more {
+			sc.put(p(strings.Repeat(" ", sc.w-width[flex])), p(m))
+		}
 	}
 }
 
@@ -236,6 +254,9 @@ func wrap(s string, width, maxLines int) []string {
 
 // bullet writes wrapped text behind a marker, with a hanging indent.
 func (sc *screen) bullet(mark seg, s string, maxLines int) {
+	if sc.full {
+		maxLines = math.MaxInt
+	}
 	for i, l := range wrap(clean(s), sc.w-len(mark.s)-1, maxLines) {
 		if i == 0 {
 			sc.put(mark, p(l))
@@ -365,39 +386,104 @@ func verdictStyle(v string) style {
 
 // Text renders the dashboard.
 func Text(s Snapshot, o TextOptions) string {
+	sc := newScreen(o)
+	sc.header(s)
+	for _, b := range blocks {
+		b.draw(sc, s)
+	}
+	sc.b.WriteByte('\n')
+	sc.put(seg{" also: jm ui (browse it with keys), jm report -html (a page), jm report -agent (for a model)", dim})
+	return sc.b.String()
+}
+
+func newScreen(o TextOptions) *screen {
 	w := o.Width
 	if w == 0 {
 		w = defaultWidth
 	}
-	w = min(max(w, minWidth), maxWidth)
-	sc := &screen{w: w, color: o.Color}
+	return &screen{w: min(max(w, minWidth), maxWidth), color: o.Color, full: o.Full}
+}
 
-	sc.header(s)
-	if len(s.Attention) > 0 {
-		sc.section("ATTENTION", strconv.Itoa(len(s.Attention)))
-		for _, a := range s.Attention {
-			sc.bullet(seg{" ! ", warn}, a, 2)
+// blocks are the dashboard's blocks in reading order. A block writes nothing when it has nothing
+// to show. gap names its entry in NotSetUp, "" when it has none.
+var blocks = []struct {
+	id, gap string
+	draw    func(*screen, Snapshot)
+}{
+	{"attention", "", (*screen).attention},
+	{"machine", "policy", (*screen).machine},
+	{"service", "service", (*screen).service},
+	{"changes", "", (*screen).corrections},
+	{"hwtest", "hwtest", (*screen).hwtest},
+	{"bench", "bench", (*screen).bench},
+	{"tune", "tune", (*screen).tune},
+	{"lab", "lab", (*screen).lab},
+	{"check", "check", (*screen).gate},
+	{"setup", "", (*screen).notSetUp},
+}
+
+// Block renders one block of the dashboard, or with id "all" every one of them without the banner.
+// A block with nothing recorded says so and names the command that starts it: a reader who opened
+// it on purpose must not be shown an empty screen.
+func Block(s Snapshot, id string, o TextOptions) string {
+	sc := newScreen(o)
+	for _, b := range blocks {
+		if id != "all" && id != b.id {
+			continue
 		}
-	}
-	sc.machine(s)
-	sc.service(s)
-	sc.corrections(s)
-	sc.hwtest(s)
-	sc.bench(s)
-	sc.tune(s)
-	sc.lab(s)
-	sc.gate(s)
-	if len(s.NotSetUp) > 0 {
-		sc.section("NOT SET UP YET", "")
-		var rows [][]seg
+		before := sc.b.Len()
+		b.draw(sc, s)
+		if id == "all" || sc.b.Len() > before {
+			continue
+		}
+		if id == "attention" {
+			sc.put(p(" "), seg{"Nothing needs attention.", good})
+			continue
+		}
+		sc.line(" Nothing recorded yet.")
 		for _, g := range s.NotSetUp {
-			rows = append(rows, []seg{p(g.What), p(clean(g.How))})
+			if b.gap != "" && g.What == b.gap {
+				sc.bullet(p(" Start with: "), g.How, 2)
+			}
 		}
-		sc.table(1, []column{{head: "what"}, {head: "start with", flex: true}}, rows)
 	}
-	sc.b.WriteByte('\n')
-	sc.put(seg{" also: jm report -html (a page), jm report -agent (for a model)", dim})
-	return sc.b.String()
+	return strings.TrimLeft(sc.b.String(), "\n")
+}
+
+// Status is the one-line summary (switches, service, last check) for a caller with its own layout.
+func Status(s Snapshot, o TextOptions) string {
+	sc := newScreen(o)
+	line := []seg{p(" ")}
+	for i, item := range statusLine(s) {
+		if i > 0 {
+			line = append(line, seg{" | ", dim})
+		}
+		line = append(line, item...)
+	}
+	sc.put(line...)
+	return strings.TrimSuffix(sc.b.String(), "\n")
+}
+
+func (sc *screen) attention(s Snapshot) {
+	if len(s.Attention) == 0 {
+		return
+	}
+	sc.section("ATTENTION", strconv.Itoa(len(s.Attention)))
+	for _, a := range s.Attention {
+		sc.bullet(seg{" ! ", warn}, a, 2)
+	}
+}
+
+func (sc *screen) notSetUp(s Snapshot) {
+	if len(s.NotSetUp) == 0 {
+		return
+	}
+	sc.section("NOT SET UP YET", "")
+	var rows [][]seg
+	for _, g := range s.NotSetUp {
+		rows = append(rows, []seg{p(g.What), p(clean(g.How))})
+	}
+	sc.table(1, []column{{head: "what"}, {head: "start with", flex: true}}, rows)
 }
 
 func (sc *screen) header(s Snapshot) {
@@ -626,6 +712,10 @@ func (sc *screen) service(s Snapshot) {
 		sc.line("")
 		sc.put(seg{" service log (newest last)", dim})
 		for _, l := range sv.Log[max(n-3, 0):] {
+			if sc.full {
+				sc.bullet(p("  "), l, 1)
+				continue
+			}
 			sc.put(seg{"  " + cut(clean(l), sc.w-2), dim})
 		}
 	}

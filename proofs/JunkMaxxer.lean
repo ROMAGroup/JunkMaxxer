@@ -3,3 +3,8 @@ import JunkMaxxer.Ledger
 import JunkMaxxer.Switch
 import JunkMaxxer.Evolve
 import JunkMaxxer.Lease
+import JunkMaxxer.Transfer
+import JunkMaxxer.Install
+import JunkMaxxer.Session
+import JunkMaxxer.Remote
+import JunkMaxxer.Share

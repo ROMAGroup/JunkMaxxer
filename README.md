@@ -18,16 +18,17 @@ JunkMaxxer is a playbook for turning low-spec/"crappy" hardware into a reliable 
 - [`BASELINE.md`](BASELINE.md) — template for recording machine specs and before/after benchmarks.
 - [`NOTES.md`](NOTES.md) — short practical notes and rules of thumb.
 - [`HARDWARE_TEST.md`](HARDWARE_TEST.md) — runbook for the full hardware test (`jm hwtest`): the next step.
-- [`REPORT.md`](REPORT.md) — `jm report`: ASCII dashboard, HTML page, and a compact delta format for agents.
+- [`REPORT.md`](REPORT.md) — `jm report`: ASCII dashboard, `jm ui` to walk through it with keys, HTML page, and a compact delta format for agents.
 - [`JUDGE.md`](JUDGE.md) — running judged code and agents in a container, away from the signing key; the no-container options.
 - [`LAB.md`](LAB.md) — the lab: profile any program on this hardware, list its inefficiencies, and judge fixes in few runs; how agents share the work.
+- [`ADVISE.md`](ADVISE.md) — `jm advise`: what to change in a program for every user, and how to run it on this machine; the agent providers; what keeps a model's advice safe.
 - [`SERVICE.md`](SERVICE.md) — the always-on background service: the two switches, what it detects, what it may change, and the agent.
 - [`proofs/`](proofs/README.md) — Lean 4 proofs about the decision core, and the vectors that tie them to the Go code.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — the `jm` toolkit: stack choice, components, exam format, grading pipeline, anti-cheat layers and their limits.
 
 ## Toolkit (`jm`)
 
-One portable Go binary: no third-party dependencies, no OS-specific code, no daemon. Machine budgets are declared in `JM_HOME/policy.json` and then checked against measurements; nothing is guessed.
+One portable Go binary: no third-party dependencies, no OS-specific code. Machine budgets are declared in `JM_HOME/policy.json` and then checked against measurements; nothing is guessed.
 
 ```
 go test ./...
@@ -48,6 +49,7 @@ bin/jm exec -- go test ./...                       # capped jobs, full log to a 
 bin/jm tune -name tests -per-job-mb 300 -- go test ./...   # measure the job count this workload wants
 bin/jm exec -profile tests -- go test ./...        # use it
 bin/jm exec -lean -- ./gradlew test                # one-shot run that leaves no build daemon holding RAM
+bin/jm share                                       # which commands hold or wait for the RAM budget now
 bin/jm env -shell sh                               # the same caps, for your own shell
 ```
 
@@ -81,16 +83,31 @@ Safety defaults: work areas are protected by default, only JunkMaxxer-owned disp
 jm lab add -name app -dir ./app -same-output -- ./app --batch input.dat
 jm lab profile app      # what it wastes here, with mechanisms and what to try
 jm lab try app -label idea -dir ../app-copy   # faster, slower, no difference or broken
+jm advise app            # what to change in the program (helps every user) and how to run it here
+jm advise app -try 2     # the lab times two of the suggested settings
 ```
 
 Works for builds, tests and consumer apps alike. Experiments stop as soon as the answer is clear, reuse a recent baseline, and are judged by the lab, not by whoever proposed the change. Agents pick up hypotheses from the shared queue and hand modified copies back over MCP. See [`LAB.md`](LAB.md).
+
+`jm advise` keeps two kinds of advice apart: **software** changes make the program do less work, so they help every user on every machine (a low-spec machine stands in for the program's slowest users); **hardware** settings reshape the same work for this machine only. With an agent configured, a model writes advice specific to the program from the measurements, and can read the code (`-explore`, read-only). Its answer is treated as untrusted data and nothing it says is believed until the lab times it. On the first real run the best setting was 8% faster and the agent's code change 87% faster. See [`ADVISE.md`](ADVISE.md).
+
+## Putting it on another device
+
+```
+jm deploy                   # over a USB4/Thunderbolt or Ethernet cable; -lan for your Wi-Fi
+jm deploy kit -dir E:\      # onto a USB stick
+jm remote run DEVICE -- cmd # afterwards: work on it from here, once it was allowed there (REMOTE.md)
+jm devices                  # what has been installed from here
+```
+
+The good computer builds, sends, checks and sets up; the slow one receives a file. An interrupted cable resumes, and a power cut leaves a working copy. Steps, limits and what has not been tested: [`DEPLOY.md`](DEPLOY.md).
 
 ## Always on
 
 ```
 jm setup -ram-gb 8 -apply   # one command: measure the machine, write the policy, start the service
 jm on / jm off              # master switch; off idles everything
-jm agent on                 # optional: a model proposes the corrections (subscription CLI or API key)
+jm agent on                 # optional: a model (subscription CLI, API key, another agent harness, or a local endpoint)
 jm check                    # vet + tests + proofs together, cheat-resistant, signed receipt
 ```
 

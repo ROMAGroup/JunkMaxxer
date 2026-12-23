@@ -35,6 +35,7 @@ import (
 	"junkmaxxer/internal/meter"
 	"junkmaxxer/internal/policy"
 	"junkmaxxer/internal/rules"
+	"junkmaxxer/internal/share"
 	"junkmaxxer/internal/store"
 	"junkmaxxer/internal/watch"
 )
@@ -141,6 +142,9 @@ func Real(log io.Writer) Deps {
 	}
 }
 
+// canaryWait is how long the canary waits for the machine to have room for it.
+const canaryWait = 10 * time.Minute
+
 // canary times the operator's benchmark command the way jm exec would run it (governed), and
 // returns every run's time in milliseconds. Any failing run makes the measurement fail.
 func canary(home string, c control.Canary) func() ([]float64, bool) {
@@ -153,7 +157,19 @@ func canary(home string, c control.Canary) func() ([]float64, bool) {
 		if perr == nil {
 			pol = &p
 		}
-		env := govern.Build(pol, perr, govern.Options{PerJobMB: govern.DefaultPerJobMB}, os.Environ()).Env()
+		plan := govern.Build(pol, perr, govern.Options{PerJobMB: govern.DefaultPerJobMB}, os.Environ())
+		env := plan.Env()
+		if pol != nil {
+			l, err := share.Acquire(context.Background(), home, share.Ask{What: "canary", Want: plan.Jobs, Least: plan.Jobs,
+				PerJobMB: plan.PerJobMB, BudgetMB: pol.JobRAMMB(), Wait: canaryWait})
+			if err == nil {
+				defer l.Release()
+				if l.Late {
+					return nil, false // agents are working: it would slow them down and measure them
+				}
+				env = append(env, l.Env()...)
+			}
+		}
 		var ms []float64
 		for range c.Runs {
 			id, err := store.RandHex(4)

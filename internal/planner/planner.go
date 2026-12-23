@@ -3,12 +3,15 @@
 package planner
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"runtime"
 
 	"junkmaxxer/internal/chunk"
 	"junkmaxxer/internal/policy"
 	"junkmaxxer/internal/rules"
+	"junkmaxxer/internal/share"
 	"junkmaxxer/internal/store"
 	"junkmaxxer/internal/task"
 )
@@ -82,5 +85,18 @@ func Run(home string, m task.Manifest, opt chunk.Options) (task.Verdict, error) 
 	if m.OutputDir == "" {
 		opt.OutputBudget = opt.ScratchBudget
 	}
-	return a.verdict, chunk.Run(home, m, a.chunks, a.verdict, opt)
+	v := a.verdict
+	if v.Feasible && m.MemMB > 0 {
+		ask := share.Ask{What: "task " + m.ID, Want: v.Concurrency, PerJobMB: m.MemMB, BudgetMB: a.policy.JobRAMMB(), Wait: share.DefaultWait}
+		if opt.Log != nil {
+			ask.Note = func(s string) { fmt.Fprintln(opt.Log, s) }
+		}
+		// Without the ledger the task runs as if nothing else did.
+		if l, err := share.Acquire(context.Background(), home, ask); err == nil {
+			defer l.Release()
+			v.Concurrency = l.Jobs
+			opt.Env = append(opt.Env, l.Env()...)
+		}
+	}
+	return a.verdict, chunk.Run(home, m, a.chunks, v, opt)
 }

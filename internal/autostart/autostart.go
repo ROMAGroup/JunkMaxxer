@@ -98,10 +98,13 @@ func Detect(e Env, exe, jmHome string) []Entry {
 	return out
 }
 
+// ErrNone means that this machine has no sign-in launcher, so none can have been installed.
+var ErrNone = errors.New("no sign-in launcher was found on this machine (looked for the Windows Startup folder, systemctl and launchctl); run `jm daemon run` from whatever starts your programs")
+
 // Pick returns the entry of the given kind, or the first one when kind is empty.
 func Pick(entries []Entry, kind string) (Entry, error) {
 	if len(entries) == 0 {
-		return Entry{}, errors.New("no sign-in launcher was found on this machine (looked for the Windows Startup folder, systemctl and launchctl); run `jm daemon run` from whatever starts your programs")
+		return Entry{}, ErrNone
 	}
 	if kind == "" {
 		return entries[0], nil
@@ -135,7 +138,7 @@ func unit(exe, jmHome string) string {
 	if jmHome != "" {
 		fmt.Fprintf(&b, "Environment=\"JM_HOME=%s\"\n", strings.ReplaceAll(jmHome, `"`, `\"`))
 	}
-	b.WriteString("Restart=on-failure\nRestartSec=60\nNice=10\n\n[Install]\nWantedBy=default.target\n")
+	b.WriteString("Restart=on-failure\nRestartSec=60\nKillMode=process\nNice=10\n\n[Install]\nWantedBy=default.target\n")
 	return b.String()
 }
 

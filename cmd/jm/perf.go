@@ -5,6 +5,7 @@ package main
 // and they measure the result.
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,6 +21,7 @@ import (
 	"junkmaxxer/internal/govern"
 	"junkmaxxer/internal/meter"
 	"junkmaxxer/internal/policy"
+	"junkmaxxer/internal/share"
 	"junkmaxxer/internal/store"
 	"junkmaxxer/internal/tune"
 )
@@ -68,7 +70,46 @@ func addGovernFlags(fs *flag.FlagSet) governFlags {
 	}
 }
 
-func (g governFlags) plan() (govern.Plan, error) {
+func (g governFlags) plan() (govern.Plan, error) { return g.planBeside(0) }
+
+// claim enters the planned command in the machine's RAM ledger and returns the plan for the jobs it
+// may start with. exact keeps the job count: the command then waits until all of it fits. The lease
+// is nil when there is no budget to share.
+func (g governFlags) claim(p govern.Plan, argv []string, wait time.Duration, exact bool) (govern.Plan, *share.Lease, error) {
+	home, err := store.Home()
+	if err != nil {
+		return p, nil, err
+	}
+	ask := share.Ask{What: share.Name(argv), Want: p.Jobs, PerJobMB: p.PerJobMB, BudgetMB: p.PolicyRAMMB - p.CacheReserveMB, Wait: wait,
+		Note: func(s string) { fmt.Fprintln(os.Stderr, "jm:", s) }}
+	if p.PolicyRAMMB == 0 {
+		return p, nil, nil
+	}
+	if exact || *g.jobs > 0 { // the operator's own number is not lowered
+		ask.Least = ask.Want
+	}
+	l, err := share.Acquire(context.Background(), home, ask)
+	if err != nil {
+		p.Notes = append(p.Notes, "the RAM ledger could not be used, so this ran as if nothing else were running: "+err.Error())
+		return p, nil, nil
+	}
+	if l.Jobs < p.Jobs {
+		if p, err = g.planBeside(l.Jobs); err != nil {
+			l.Release()
+			return p, nil, err
+		}
+	}
+	if l.Waited > 0 {
+		p.Notes = append(p.Notes, fmt.Sprintf("waited %.1fs for other governed commands to free RAM (not counted in wall)", l.Waited.Seconds()))
+	}
+	if l.Late {
+		p.Notes = append(p.Notes, "there was still no room after the wait, so it ran over the RAM budget with its smallest job count")
+	}
+	return p, l, nil
+}
+
+// planBeside is the plan when other commands leave room for only that many jobs (0: no limit).
+func (g governFlags) planBeside(shareJobs int) (govern.Plan, error) {
 	if *g.jobs < 0 || *g.perJobMB < 0 {
 		return govern.Plan{}, errors.New("-jobs and -per-job-mb cannot be negative")
 	}
@@ -81,7 +122,7 @@ func (g governFlags) plan() (govern.Plan, error) {
 	if perr == nil {
 		pol = &p
 	}
-	opt := govern.Options{Jobs: *g.jobs, PerJobMB: *g.perJobMB, Lean: *g.lean}
+	opt := govern.Options{Jobs: *g.jobs, PerJobMB: *g.perJobMB, Lean: *g.lean, ShareJobs: shareJobs}
 	fromProfile := false
 	if *g.profile != "" && opt.Jobs == 0 { // an explicit -jobs still wins
 		prof, err := tune.Load(home, *g.profile)
@@ -159,6 +200,7 @@ func cmdExec(args []string) error {
 	timeout := fs.Duration("timeout", 0, "kill the command after this long (0 = no limit)")
 	show := fs.Bool("show", false, "stream output live as well as logging it")
 	asJSON := fs.Bool("json", false, "print the result as JSON")
+	wait := fs.Duration("wait", share.DefaultWait, "how long to wait for RAM that other governed commands hold, before starting with 1 job anyway")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -177,7 +219,12 @@ func cmdExec(args []string) error {
 	}
 	opt := meter.Options{LogPath: *logPath, TailLines: *tailN, Timeout: *timeout}
 	if !*raw {
-		opt.Env = p.Env()
+		var lease *share.Lease
+		if p, lease, err = g.claim(p, argv, *wait, false); err != nil {
+			return err
+		}
+		defer lease.Release()
+		opt.Env = append(p.Env(), lease.Env()...)
 	}
 	if *show && !*asJSON {
 		opt.Echo = os.Stdout
@@ -270,7 +317,13 @@ func cmdBench(args []string) error {
 	}
 	opt := meter.Options{TailLines: 20, Timeout: *timeout}
 	if !*raw {
-		opt.Env = p.Env()
+		// Runs of one label are only comparable with one job count, so it is not lowered here.
+		_, lease, err := g.claim(p, argv, share.DefaultWait, true)
+		if err != nil {
+			return err
+		}
+		defer lease.Release()
+		opt.Env = append(p.Env(), lease.Env()...)
 	}
 	// One log file is reused while runs pass, so a batch doesn't litter the temp dir. After a
 	// failed run a fresh file is started, so that run's output is still there to read.

@@ -124,6 +124,18 @@ func Resolve(p string) (string, error) {
 	}
 }
 
+// Patiently repeats a rename or a delete for about a second. On Windows either fails while another
+// process, or another part of this one, has the file open to read it, which for JunkMaxxer's own
+// small files lasts a moment.
+func Patiently(f func() error) error {
+	err := f()
+	for wait := 5 * time.Millisecond; err != nil && !errors.Is(err, fs.ErrNotExist) && wait < time.Second; wait *= 2 {
+		time.Sleep(wait)
+		err = f()
+	}
+	return err
+}
+
 // WriteFileAtomic writes data to a temp file beside path and renames it into place, so a crash
 // mid-write leaves the old file or the new one, never a truncated one.
 func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
@@ -140,7 +152,7 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		werr = cerr
 	}
 	if werr == nil {
-		werr = os.Rename(tmp, path)
+		werr = Patiently(func() error { return os.Rename(tmp, path) })
 	}
 	if werr != nil {
 		os.Remove(tmp)

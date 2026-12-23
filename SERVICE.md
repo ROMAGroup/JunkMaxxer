@@ -32,7 +32,8 @@ agent, whichever it finds. No administrator rights, no system-wide setting. It c
 On Windows, if a compiled launcher named `jm-launch.exe` sits beside the service binary in `JM_HOME/service/`, `install` copies that into the Startup folder instead of writing the script (and removes the script). The launcher is yours to build; this module ships none. Undo with `jm daemon uninstall -apply`. Only the Windows launcher has been run on real hardware;
 the other two follow their launchers' documentation and are unit-tested for shape only.
 
-Other commands: `jm daemon start | stop | log | once` (`once` runs one cycle in the foreground).
+Other commands: `jm daemon start | stop | log | once | update` (`once` runs one cycle in the foreground;
+`update` replaces the installed service's copy with this binary, and restarts it only if it was running).
 
 ## What a cycle does
 
@@ -89,22 +90,33 @@ actions, out-of-range numbers and findings that were not in the input are discar
 survives goes through the same bounds, canary and journal as a built-in rule. A finding the agent
 leaves out gets the built-in treatment. If the model cannot be reached the rules are used.
 
-Two ways to reach a model:
+Four ways to reach a model:
 
 ```
 jm agent set -provider subscription      # default: a signed-in agent CLI; usage goes to that plan
 jm agent set -provider api -api-key-env ANTHROPIC_API_KEY -model claude-opus-5-5
+jm agent set -harness codex              # another agent harness: claude, codex, gemini, opencode
+jm agent set -provider http -url http://localhost:11434/v1 -model NAME   # an OpenAI-compatible endpoint
 jm agent test                            # one real call; checks the provider answers in the agreed format
 ```
 
 - **subscription** runs the Claude Code CLI in print mode with every tool off, in an empty
   folder, with API-key variables removed from its environment so the signed-in plan is what gets
   used. `jm agent set -command "..."` substitutes another CLI that reads a prompt on stdin.
+- **command** runs any other agent harness as a command, the same way: empty folder, key variables
+  removed, the prompt on stdin or where `{prompt}` stands. `-harness NAME` fills in the command for
+  a known one. Those presets follow each tool's documented command line; `jm agent test` checks
+  yours.
+- **http** posts to an OpenAI-compatible chat-completions endpoint, local or remote. A key is
+  optional (`-api-key-env`). The prompt leaves the machine if the address does.
 - **api** calls the Claude Messages API. The key is read from the named environment variable of
   the account the service runs as; JunkMaxxer never writes it to disk. A service started by the
   sign-in launcher sees only variables set for your user account, not ones exported in a terminal.
 
-Cost control: a model is called only when a *new* finding appears (each finding has a 6 hour
+The same agent writes program advice when asked (`jm advise`, see `ADVISE.md`). The service never
+asks for advice by itself; each request is one call against the same daily limit.
+
+Cost control: the service calls a model only when a *new* finding appears (each finding has a 6 hour
 cooldown), and at most `max_calls_per_day` times in any 24 hours (default 4, maximum 48; failed
 calls count).
 

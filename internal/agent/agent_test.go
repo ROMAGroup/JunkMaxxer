@@ -90,6 +90,88 @@ func TestAPIErrors(t *testing.T) {
 	}
 }
 
+func TestPlacePutsThePromptWhereTheCommandWantsIt(t *testing.T) {
+	argv, stdin, err := place([]string{"tool", "-p", "{prompt}"}, "hello")
+	if err != nil || strings.Join(argv, "|") != "tool|-p|hello" || stdin != "" {
+		t.Fatalf("%v %q %v", argv, stdin, err)
+	}
+	argv, stdin, err = place([]string{"tool", "exec"}, "hello")
+	if err != nil || strings.Join(argv, "|") != "tool|exec" || stdin != "hello" {
+		t.Fatalf("%v %q %v", argv, stdin, err)
+	}
+	if _, _, err := place([]string{"tool", "{prompt}"}, strings.Repeat("x", maxArgPrompt+1)); err == nil {
+		t.Fatal("a prompt too long for a command line must be refused, not truncated")
+	}
+}
+
+func TestHarnessPresets(t *testing.T) {
+	for _, name := range Harnesses() {
+		argv, ok := Harness(name, "m1")
+		if !ok || len(argv) < 2 || argv[0] != name || !strings.Contains(strings.Join(argv, " "), "m1") {
+			t.Errorf("%s: %v %v", name, argv, ok)
+		}
+	}
+	if _, ok := Harness("no-such-harness", ""); ok {
+		t.Fatal("unknown harness")
+	}
+	explore := strings.Join(DefaultExploreCommand(""), " ")
+	if !strings.Contains(explore, "--restricted") {
+		t.Fatalf("the explore command must confine its file tools to the folder it starts in: %s", explore)
+	}
+	for _, tool := range []string{"Bash", "Write", "Edit"} {
+		if strings.Contains(explore, tool) {
+			t.Fatalf("the explore command must be read-only, but allows %s: %s", tool, explore)
+		}
+	}
+}
+
+func TestHTTPProviderShapeAndErrors(t *testing.T) {
+	var got map[string]any
+	var auth string
+	status, body := 200, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"ok\":true}"}}]}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		b, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(b, &got)
+		if r.URL.Path != "/v1/chat/completions" {
+			w.WriteHeader(404)
+			return
+		}
+		w.WriteHeader(status)
+		w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	cfg := control.Default().Agent
+	cfg.Provider, cfg.URL, cfg.Model, cfg.APIKeyEnv = control.ProviderHTTP, srv.URL+"/v1/", "local-model", "MY_KEY"
+	c, err := New(cfg, func(k string) string { return map[string]string{"MY_KEY": "secret"}[k] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	text, err := c.Ask(context.Background(), "sys", "hi")
+	if err != nil || text != `{"ok":true}` || auth != "Bearer secret" || got["model"] != "local-model" {
+		t.Fatalf("%q %v auth=%q body=%v", text, err, auth, got)
+	}
+	msgs, _ := got["messages"].([]any)
+	if len(msgs) != 2 {
+		t.Fatalf("want a system and a user message: %v", got)
+	}
+	if _, has := got["tools"]; has {
+		t.Fatal("the agent must be given no tools")
+	}
+	c, _ = New(cfg, func(string) string { return "" }) // a local server needs no key
+	if _, err := c.Ask(context.Background(), "", "x"); err != nil || auth != "" {
+		t.Fatalf("no key, no header: %v %q", err, auth)
+	}
+	body = `{"choices":[{"finish_reason":"length","message":{"content":"{\"cut"}}]}`
+	if _, err := c.Ask(context.Background(), "", "x"); err == nil {
+		t.Fatal("a truncated answer must be an error")
+	}
+	status, body = 500, `{"error":"boom"}`
+	if _, err := c.Ask(context.Background(), "", "x"); err == nil || !strings.Contains(err.Error(), "500") {
+		t.Fatalf("%v", err)
+	}
+}
+
 type fake struct {
 	answer string
 	err    error

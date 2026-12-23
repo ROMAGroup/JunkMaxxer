@@ -214,3 +214,43 @@ func TestCleanFoldsCommonPunctuationAndMasksTheRest(t *testing.T) {
 }
 
 func reflectValue(s *Snapshot) reflect.Value { return reflect.ValueOf(s).Elem() }
+
+func TestBlocksTogetherAreTheDashboard(t *testing.T) {
+	s := fixture()
+	all := Block(s, "all", TextOptions{Width: 100})
+	for _, b := range blocks {
+		if b.id == "setup" {
+			continue // the fixture has everything set up; TestFreshMachine covers this block
+		}
+		one := strings.TrimSpace(Block(s, b.id, TextOptions{Width: 100}))
+		if one == "" {
+			t.Errorf("%s is empty", b.id)
+		}
+		if !strings.Contains(all, one) {
+			t.Errorf("%s on its own differs from its part of the whole:\n%s", b.id, one)
+		}
+		if empty := Block(Snapshot{}, b.id, TextOptions{Width: 100}); strings.TrimSpace(empty) == "" {
+			t.Errorf("%s says nothing on a fresh machine", b.id)
+		}
+	}
+}
+
+func TestFullTextCutsNothing(t *testing.T) {
+	// Every string gets a long tail; in full mode each tail must be there, however it was wrapped.
+	s := hostile(strings.Repeat(" padding", 30) + " endmark")
+	squash := func(o TextOptions) string { return strings.Join(strings.Fields(Block(s, "all", o)), "") }
+	cut, full := squash(TextOptions{Width: 80}), squash(TextOptions{Width: 80, Full: true})
+	if a, b := strings.Count(cut, "endmark"), strings.Count(full, "endmark"); b <= a {
+		t.Errorf("full mode shows %d endings, cut mode %d", b, a)
+	}
+	for _, l := range strings.Split(Block(s, "all", TextOptions{Width: 80, Full: true}), "\n") {
+		if len(l) > 80 {
+			t.Errorf("%d wide: %q", len(l), l)
+		}
+	}
+	for _, a := range s.Attention {
+		if !strings.Contains(full, strings.Join(strings.Fields(clean(a)), "")) {
+			t.Errorf("not in full: %q", a)
+		}
+	}
+}
