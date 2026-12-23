@@ -80,7 +80,8 @@ Windows 7 and 8 cannot run it.
 
 - **Pairing.** Both ends prove they know the code over TLS, bound to that one connection, before
   anything is accepted. The first download is plain HTTP, because a bare device cannot check
-  anything yet; that is why only direct cables are listened on unless you say `-lan`.
+  anything yet; that is why only addresses that computers give themselves when
+  there is no router are listened on unless you say `-lan`: a direct cable, or, rarely, Wi-Fi without one.
 - **Transfer.** The file goes in chunks, each checked by hash. A cable that falls out resumes; what
   arrived is never sent again.
 - **Install.** The new binary is tested on the device before it counts. Power loss at any step

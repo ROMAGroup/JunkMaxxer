@@ -5,6 +5,7 @@ import (
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -232,5 +233,45 @@ func TestCleanKeepsTheTerminalSafe(t *testing.T) {
 	}
 	if got := Clean(strings.Repeat("é", 5000)); len(got) > 4010 {
 		t.Error(len(got))
+	}
+}
+
+func TestAStrangerWhoTricklesIsCutOff(t *testing.T) {
+	was := acceptWait
+	acceptWait = 200 * time.Millisecond
+	defer func() { acceptWait = was }()
+	cert, err := Certificate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := net.Pipe()
+	defer a.Close()
+	start := time.Now()
+	if _, _, err := Accept(b, cert, func(string) []byte { return nil }); err == nil || time.Since(start) > 10*time.Second {
+		t.Errorf("%v after %s", err, time.Since(start))
+	}
+}
+
+func TestACrowdSendsTheOldestAway(t *testing.T) {
+	w := NewCrowd(2)
+	var near, far []net.Conn
+	var known []func()
+	add := func() {
+		a, b := net.Pipe()
+		near, far = append(near, a), append(far, b)
+		known = append(known, w.Enter(a))
+	}
+	gone := func(i int) bool {
+		_ = far[i].SetReadDeadline(time.Now().Add(50 * time.Millisecond))
+		_, err := far[i].Read(make([]byte, 1))
+		return errors.Is(err, io.EOF)
+	}
+	add()
+	add()
+	known[0]() // proved itself: no stranger any more
+	add()
+	add()
+	if gone(0) || !gone(1) || gone(2) || gone(3) {
+		t.Errorf("gone: %v %v %v %v; want only the second", gone(0), gone(1), gone(2), gone(3))
 	}
 }

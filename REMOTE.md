@@ -6,7 +6,8 @@ it: its background service does the listening-in at next to no cost, and the thi
 
 ## Once, on the device
 
-A person there gives the permission. Nothing on this computer can give it.
+A person there gives the permission. Nothing you type on this computer can give it. (The device runs the program it got from this
+computer, so pair only with one you trust.)
 
 - **Not paired with this computer yet** (also after an install from a stick): run `jm deploy -lan`
   here, and there the lines it prints, with `-allow-remote` added to the last one:
@@ -45,11 +46,12 @@ In Git Bash set `MSYS_NO_PATHCONV=1`, or it rewrites arguments such as `/c`.
 - **Files are safe to edit.** A write goes through only if the file still is what was read, so a
   change made meanwhile on the device is never lost. The old version is kept (the last 200 changes,
   at most 512 MB) and `undo` restores it, unless the file was changed again since. Folders that the
-  device's policy protects are refused. This covers `put` and `edit`; what a command run with `run`
+  device's policy protects are refused. This covers `put`, `edit` and `undo`; what a command run with `run`
   does is not kept and cannot be undone.
 - **Commands** get the device's own job limits (as `jm exec` gives them), stop after 10 minutes unless
   `-timeout` says otherwise, and stop when the connection, the permission or JunkMaxxer ends. On
-  Windows that includes what the command started; elsewhere such children may stay.
+  Windows that includes what the command started, except for a program whose own parent has already
+  ended; elsewhere such children may stay.
 
 ## When the two are in different places
 
@@ -86,7 +88,7 @@ to about 10 s for the first; the idle service used 0.14 s of CPU in 50 s (0.3% o
 ## Limits
 
 - The device must be on, awake and signed in, and both must share a network. In different places that
-  takes a private overlay network on both, see below; JunkMaxxer has no relay of its own.
+  takes a private overlay network on both, see above; JunkMaxxer has no relay of its own.
 - If this computer's address changes while the device is away, the device looks it up by name; where
   that fails, pair again.
 - A command has no keyboard: programs that ask questions get an empty answer.

@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"junkmaxxer/internal/rules"
 )
@@ -159,7 +160,17 @@ type Payloads struct {
 	building sync.Mutex // one build at a time: this computer is in use
 	mu       sync.Mutex // done; a finished binary is served while another one is being built
 	done     map[string]Payload
+	failed   map[string]failure
 }
+
+// failure is remembered for a while, so that asking again and again does not keep this computer
+// compiling.
+type failure struct {
+	err error
+	at  time.Time
+}
+
+const failureKept = 30 * time.Second
 
 // Payload is a binary with its manifest.
 type Payload struct {
@@ -225,6 +236,19 @@ func (p *Payloads) Get(platform string) (Payload, error) {
 	if pl, ok := p.ready(platform); ok { // built while waiting
 		return pl, nil
 	}
+	if f := p.failed[platform]; f.err != nil && time.Since(f.at) < failureKept {
+		return Payload{}, f.err
+	}
+	pl, err := p.make(platform, env)
+	if p.failed == nil {
+		p.failed = map[string]failure{}
+	}
+	p.failed[platform] = failure{err, time.Now()}
+	return pl, err
+}
+
+// make is the work of Get; one at a time.
+func (p *Payloads) make(platform string, env []string) (Payload, error) {
 	path := filepath.Join(p.Dir, BinaryName(platform))
 	var buildErr error
 	if p.Source != "" {

@@ -8,7 +8,10 @@
 // The next one starts with the jobs that still fit, or waits its turn, for a limited time.
 //
 // The decisions are rules.ShareJobs, ShareMB and LeaseLive, proved in proofs/JunkMaxxer/Share.lean
-// for any number of commands in any order. The ledger counts what commands declare (jobs times MB
+// for any number of commands in any order. A governed command that starts governed commands itself
+// has a ledger of its own for them, whose budget is what it claimed: the same rule, one level down.
+//
+// The ledger counts what commands declare (jobs times MB
 // per job); it does not measure or limit what they really use.
 package share
 
@@ -40,7 +43,8 @@ const (
 // waiting command looks again. Variables only so that tests need not wait.
 var (
 	beatEvery = 5 * time.Second
-	ttl       = 20 * time.Second
+	// Longer than a lock left behind by a killed process keeps the holders from renewing.
+	ttl       = store.LockStaleAge + 3*beatEvery
 	lookEvery = 200 * time.Millisecond
 )
 
@@ -73,17 +77,35 @@ type Lease struct {
 	Jobs   int           // to run with now
 	Waited time.Duration // for room
 	Late   bool          // the wait ran out: it runs although it does not fit
-	Nested bool          // it runs inside a governed command and uses that one's share
+	Nested bool          // it runs inside a governed command and uses a part of that one's share
 
-	home  string
+	in    ledger
+	perMB int64 // RAM per job
 	entry Entry
 	stop  chan struct{}
 	done  sync.WaitGroup
 	once  sync.Once
 }
 
-func dir(home string) string  { return filepath.Join(home, "share") }
-func path(home string) string { return filepath.Join(dir(home), "ledger.json") }
+// ledger is one budget with those who take from it: the machine's ("" is its name), or that of a
+// running command, named by its token.
+type ledger struct{ dir, name string }
+
+func machine(home string) ledger { return ledger{filepath.Join(home, "share"), ""} }
+
+func (l ledger) path() string {
+	if l.name == "" {
+		return filepath.Join(l.dir, "ledger.json")
+	}
+	return filepath.Join(l.dir, "in-"+l.name+".json")
+}
+
+func (l ledger) lock() string {
+	if l.name == "" {
+		return filepath.Join(l.dir, "lock")
+	}
+	return filepath.Join(l.dir, "in-"+l.name+".lock")
+}
 
 // Name is a short name of a command for the ledger. Arguments can hold secrets, so at most one
 // plain word of them is kept.
@@ -98,10 +120,10 @@ func Name(argv []string) string {
 	return n
 }
 
-func load(home string) ([]Entry, error) {
+func load(led ledger) ([]Entry, error) {
 	var b []byte
 	err := store.Patiently(func() (err error) { // a reader can collide with a writer's rename
-		b, err = os.ReadFile(path(home))
+		b, err = os.ReadFile(led.path())
 		return err
 	})
 	if errors.Is(err, fs.ErrNotExist) {
@@ -129,22 +151,24 @@ func live(es []Entry, now time.Time) []Entry {
 }
 
 // List is the commands that run or wait now.
-func List(home string) ([]Entry, error) {
-	es, err := load(home)
+func List(home string) ([]Entry, error) { return machine(home).list() }
+
+func (led ledger) list() ([]Entry, error) {
+	es, err := load(led)
 	return live(es, time.Now()), err
 }
 
 // change edits the ledger as one atomic step. Entries of dead holders are gone before fn sees it.
-func change(home string, fn func(es []Entry, now time.Time) []Entry) error {
-	if err := os.MkdirAll(dir(home), 0o700); err != nil {
+func change(led ledger, fn func(es []Entry, now time.Time) []Entry) error {
+	if err := os.MkdirAll(led.dir, 0o700); err != nil {
 		return err
 	}
-	l, err := store.Lock(filepath.Join(dir(home), "lock"))
+	l, err := store.Lock(led.lock())
 	if err != nil {
 		return err
 	}
 	defer l.Unlock()
-	es, err := load(home)
+	es, err := load(led)
 	if err != nil {
 		return err
 	}
@@ -156,7 +180,7 @@ func change(home string, fn func(es []Entry, now time.Time) []Entry) error {
 	if err := l.StillHeld(); err != nil {
 		return err
 	}
-	return store.WriteFileAtomic(path(home), b, 0o600)
+	return store.WriteFileAtomic(led.path(), b, 0o600)
 }
 
 func find(es []Entry, token string) int {
@@ -198,8 +222,17 @@ func Acquire(ctx context.Context, home string, a Ask) (*Lease, error) {
 		return nil, errors.New("nothing to share: no jobs or no RAM budget")
 	}
 	a.Least = min(max(a.Least, 1), a.Want)
-	if n, ok := inherited(home); ok {
-		return &Lease{Jobs: max(min(a.Want, n), a.Least), Nested: true}, nil
+	led := machine(home)
+	in, nested := inherited(home)
+	if nested {
+		led, a.BudgetMB = ledger{led.dir, in.token}, in.mb
+		if a.Least < a.Want { // else the count is not ours to change
+			a.Want = min(a.Want, in.jobs)
+			if a.PerJobMB > 0 { // it was planned from the machine's budget, not from this one
+				a.Want = min(a.Want, int(max(1, in.mb/a.PerJobMB)))
+			}
+			a.Least = min(a.Least, a.Want)
+		}
 	}
 	token, err := store.RandHex(8)
 	if err != nil {
@@ -207,7 +240,7 @@ func Acquire(ctx context.Context, home string, a Ask) (*Lease, error) {
 	}
 	start := time.Now()
 	me := Entry{Token: token, PID: os.Getpid(), What: a.What, Jobs: a.Want, Waiting: true, Since: start.UTC()}
-	l := &Lease{home: home, stop: make(chan struct{})}
+	l := &Lease{in: led, perMB: a.PerJobMB, Nested: nested, stop: make(chan struct{})}
 	waited, written := false, time.Time{}
 	for {
 		// Looking needs no lock. Only a change does: getting in line, starting, or a waiting
@@ -215,14 +248,15 @@ func Acquire(ctx context.Context, home string, a Ask) (*Lease, error) {
 		var ahead []Entry
 		var n int64
 		if !written.IsZero() {
-			es, err := List(home)
+			es, err := led.list()
 			if err != nil {
+				_ = drop(led, token) // or it would keep the others waiting
 				return nil, err
 			}
 			n, _, ahead = decide(es, token, a, start)
 		}
 		if n > 0 || time.Since(written) >= beatEvery {
-			err := change(home, func(es []Entry, now time.Time) []Entry {
+			err := change(led, func(es []Entry, now time.Time) []Entry {
 				i := find(es, token)
 				if i < 0 {
 					i, es = len(es), append(es, me)
@@ -237,6 +271,9 @@ func Acquire(ctx context.Context, home string, a Ask) (*Lease, error) {
 				return es
 			})
 			if err != nil {
+				if !written.IsZero() {
+					_ = drop(led, token)
+				}
 				return nil, err
 			}
 			written = time.Now()
@@ -250,7 +287,7 @@ func Acquire(ctx context.Context, home string, a Ask) (*Lease, error) {
 		waited = true
 		select {
 		case <-ctx.Done():
-			_ = drop(home, token)
+			_ = drop(led, token)
 			return nil, ctx.Err()
 		case <-time.After(lookEvery):
 		}
@@ -264,8 +301,8 @@ func Acquire(ctx context.Context, home string, a Ask) (*Lease, error) {
 	return l, nil
 }
 
-func drop(home, token string) error {
-	return change(home, func(es []Entry, _ time.Time) []Entry {
+func drop(led ledger, token string) error {
+	return change(led, func(es []Entry, _ time.Time) []Entry {
 		if i := find(es, token); i >= 0 {
 			es = append(es[:i], es[i+1:]...)
 		}
@@ -287,16 +324,45 @@ func describe(es []Entry, budget int64) string {
 	return fmt.Sprintf("%d of %d MB are taken by %s", held, budget, strings.Join(who, ", "))
 }
 
+// claim is the share that a governed command passes to what it starts.
+type claim struct {
+	parent, token string // the ledger it stands in, and its name there
+	jobs          int
+	mb, perMB     int64
+}
+
+func (c claim) String() string {
+	return fmt.Sprintf("%s:%s:%d:%d:%d", c.parent, c.token, c.jobs, c.mb, c.perMB)
+}
+
+func isToken(s string) bool {
+	return len(s) == 16 && strings.Trim(s, "0123456789abcdef") == ""
+}
+
 // inherited reports the share of the governed command this process runs inside, while it lasts.
 // Waiting for that command to end would be waiting for ourselves.
-func inherited(home string) (int, bool) {
-	token, jobs, ok := strings.Cut(os.Getenv(EnvVar), ":")
-	n, err := strconv.Atoi(jobs)
-	if !ok || err != nil || n < 1 {
-		return 0, false
+func inherited(home string) (c claim, ok bool) {
+	f := strings.Split(os.Getenv(EnvVar), ":")
+	if len(f) != 5 || f[0] != "" && !isToken(f[0]) || !isToken(f[1]) {
+		return c, false
 	}
-	es, err := List(home)
-	return n, err == nil && find(es, token) >= 0
+	jobs, e1 := strconv.Atoi(f[2])
+	mb, e2 := strconv.ParseInt(f[3], 10, 64)
+	per, e3 := strconv.ParseInt(f[4], 10, 64)
+	if e1 != nil || e2 != nil || e3 != nil || jobs < 1 || mb < 1 || per < 1 {
+		return c, false
+	}
+	es, err := ledger{machine(home).dir, f[0]}.list()
+	return claim{f[0], f[1], jobs, mb, per}, err == nil && find(es, f[1]) >= 0
+}
+
+// PerJobMB is the RAM per job that the governed command around this process declared, 0 if there
+// is none. It knows its jobs better than a default does.
+func PerJobMB(home string) int64 {
+	if c, ok := inherited(home); ok {
+		return c.perMB
+	}
+	return 0
 }
 
 func (l *Lease) beat() {
@@ -310,7 +376,7 @@ func (l *Lease) beat() {
 		case <-tk.C:
 			// A failed beat is made up for by the next one. An entry that is missing (the computer
 			// slept, the file was damaged) is written in again: the command does run.
-			_ = change(l.home, func(es []Entry, now time.Time) []Entry {
+			_ = change(l.in, func(es []Entry, now time.Time) []Entry {
 				l.entry.Beat = now.UTC()
 				if i := find(es, l.entry.Token); i >= 0 {
 					es[i] = l.entry
@@ -324,20 +390,35 @@ func (l *Lease) beat() {
 
 // Env is what the command's environment needs, so that governed commands inside it use its share.
 func (l *Lease) Env() []string {
-	if l == nil || l.Nested {
+	if l == nil {
 		return nil
 	}
-	return []string{fmt.Sprintf("%s=%s:%d", EnvVar, l.entry.Token, l.Jobs)}
+	return l.env(l.Jobs)
+}
+
+// JobEnv is Env for one of its jobs: several run side by side, so each gets one job of the share.
+func (l *Lease) JobEnv() []string {
+	if l == nil {
+		return nil
+	}
+	return l.env(1)
+}
+
+func (l *Lease) env(jobs int) []string {
+	return []string{EnvVar + "=" + claim{l.in.name, l.entry.Token, jobs, l.entry.MB, l.perMB}.String()}
 }
 
 // Release gives the share back. It may be called on nil and more than once.
 func (l *Lease) Release() {
-	if l == nil || l.Nested {
+	if l == nil {
 		return
 	}
 	l.once.Do(func() {
 		close(l.stop)
 		l.done.Wait()
-		_ = drop(l.home, l.entry.Token)
+		_ = drop(l.in, l.entry.Token)
+		own := ledger{l.in.dir, l.entry.Token} // nobody inside it is left
+		_ = os.Remove(own.path())
+		_ = os.Remove(own.lock())
 	})
 }

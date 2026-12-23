@@ -524,7 +524,13 @@ func ScrubPath(s, path, with string) string {
 		return s // a root: replacing it would rewrite every path in the text
 	}
 	variants := []string{path}
-	for _, v := range []string{strings.ReplaceAll(path, `\`, "/"), strings.ReplaceAll(path, "/", `\`)} {
+	slashed, backed := strings.ReplaceAll(path, `\`, "/"), strings.ReplaceAll(path, "/", `\`)
+	// Also as JSON and source code write it, with every backslash doubled.
+	spellings := []string{slashed, backed, strings.ReplaceAll(backed, `\`, `\\`)}
+	if len(path) > 3 && path[1] == ':' { // and as Unix-like shells on Windows do
+		spellings = append(spellings, "/"+path[:1]+slashed[2:])
+	}
+	for _, v := range spellings {
 		if v != path {
 			variants = append(variants, v)
 		}

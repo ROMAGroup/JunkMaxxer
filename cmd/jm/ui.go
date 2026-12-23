@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"reflect"
 	"strconv"
 	"strings"
 	"syscall"
@@ -197,7 +198,7 @@ func (u *ui) do(e tui.Effect) (quit bool) {
 // screen is the full-screen view: single keys, and only the rows that changed are sent.
 func (u *ui) screen(restore func() error) (err error) {
 	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Notify(stop, os.Interrupt, syscall.SIGTERM, hangup())
 	defer func() {
 		os.Stdout.WriteString(leaveUI)
 		if rerr := restore(); rerr != nil {
@@ -315,4 +316,16 @@ func (u *ui) typed() error {
 			u.take(<-u.snaps)
 		}
 	}
+}
+
+// hangup is the signal of a terminal that was closed. syscall.SIGHUP does not exist for js/wasm,
+// and this repository has no files per system, so it is made from a signal that every system has.
+// Where signals are not numbers (Plan 9) it is that other signal.
+func hangup() os.Signal {
+	v := reflect.New(reflect.TypeOf(syscall.SIGTERM)).Elem()
+	if !v.CanInt() {
+		return syscall.SIGTERM
+	}
+	v.SetInt(1)
+	return v.Interface().(os.Signal)
 }

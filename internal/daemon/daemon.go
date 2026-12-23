@@ -23,9 +23,11 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
+	"syscall"
 	"time"
 
 	"junkmaxxer/internal/agent"
@@ -115,6 +117,29 @@ func RequestStop(home string, now time.Time) (bool, error) {
 	return true, store.WriteFileAtomic(stopPath(home), []byte(s.Token+"\n"), 0o600)
 }
 
+// WithdrawStop takes back a request that the service has not acted on yet.
+func WithdrawStop(home string) {
+	_ = store.Patiently(func() error { return os.Remove(stopPath(home)) })
+}
+
+// untilStopped is a context that ends when the service is asked to stop, by a signal or by
+// RequestStop, so that a long wait does not hold that up.
+func untilStopped(home string) (context.Context, context.CancelFunc) {
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(stopPath(home)); err == nil {
+				cancel()
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(200 * time.Millisecond):
+			}
+		}
+	}()
+	return ctx, cancel
+}
+
 // Deps are the service's connections to the outside, replaceable in tests.
 type Deps struct {
 	Now      func() time.Time
@@ -143,7 +168,7 @@ func Real(log io.Writer) Deps {
 }
 
 // canaryWait is how long the canary waits for the machine to have room for it.
-const canaryWait = 10 * time.Minute
+var canaryWait = 10 * time.Minute
 
 // canary times the operator's benchmark command the way jm exec would run it (governed), and
 // returns every run's time in milliseconds. Any failing run makes the measurement fail.
@@ -160,8 +185,15 @@ func canary(home string, c control.Canary) func() ([]float64, bool) {
 		plan := govern.Build(pol, perr, govern.Options{PerJobMB: govern.DefaultPerJobMB}, os.Environ())
 		env := plan.Env()
 		if pol != nil {
-			l, err := share.Acquire(context.Background(), home, share.Ask{What: "canary", Want: plan.Jobs, Least: plan.Jobs,
+			ctx, cancel := untilStopped(home)
+			l, err := share.Acquire(ctx, home, share.Ask{What: "canary", Want: plan.Jobs, Least: plan.Jobs,
 				PerJobMB: plan.PerJobMB, BudgetMB: pol.JobRAMMB(), Wait: canaryWait})
+			stopped := ctx.Err() != nil
+			cancel()
+			if stopped {
+				l.Release()
+				return nil, false
+			}
 			if err == nil {
 				defer l.Release()
 				if l.Late {

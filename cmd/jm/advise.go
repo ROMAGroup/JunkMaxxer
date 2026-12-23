@@ -52,7 +52,9 @@ func cmdAdvise(args []string) error {
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q\n%s", fs.Arg(0), adviseUsage)
 	}
-	if *try < 0 || *try > 4 {
+	asked := false
+	fs.Visit(func(f *flag.Flag) { asked = asked || f.Name == "try" })
+	if asked && (*try < 1 || *try > 4) {
 		return errors.New("-try takes 1 to 4: each experiment is many runs of the workload")
 	}
 	t, err := lab.Load(home, args[0])
@@ -134,6 +136,7 @@ func cmdAdvise(args []string) error {
 }
 
 func printAdvice(a advise.Advice) {
+	advise.Clean(&a)
 	fmt.Printf("advice for %q   by: %s   %s\n", a.Target, a.By, a.Time.Local().Format("2006-01-02 15:04"))
 	section := func(title string, items []advise.Item, none string) {
 		fmt.Printf("\n%s\n", title)

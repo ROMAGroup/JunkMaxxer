@@ -5,6 +5,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -42,7 +43,13 @@ func (h *Host) pages() http.Handler {
 	mux.HandleFunc("/win", func(w http.ResponseWriter, r *http.Request) { binary(w, Bootstrap, "jm.exe") })
 	mux.HandleFunc("/win32", func(w http.ResponseWriter, r *http.Request) { binary(w, Bootstrap32, "jm.exe") })
 	mux.HandleFunc("/bin/", func(w http.ResponseWriter, r *http.Request) {
-		binary(w, strings.TrimPrefix(r.URL.Path, "/bin/"), "jm")
+		// Anybody can ask, and an answer may take a compiler: only for what the script can name.
+		p := strings.TrimPrefix(r.URL.Path, "/bin/")
+		if !scripted(p) {
+			http.NotFound(w, r)
+			return
+		}
+		binary(w, p, "jm")
 	})
 	mux.HandleFunc("/sh", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
@@ -57,6 +64,16 @@ func (h *Host) pages() http.Handler {
 		fmt.Fprint(w, strings.ReplaceAll(page, "@ADDR@", localAddr(r)))
 	})
 	return mux
+}
+
+// scripted tells whether p is a platform that unameSh can come up with.
+func scripted(p string) bool {
+	if p == "linux-386soft" {
+		return true
+	}
+	goos, arch, _ := strings.Cut(p, "-")
+	return slices.Contains(strings.Fields("linux darwin freebsd openbsd netbsd"), goos) &&
+		slices.Contains(strings.Fields("amd64 arm64 armv5 arm 386 riscv64 ppc64le s390x loong64"), arch)
 }
 
 // localAddr is the address the request came in on, taken from the connection and not from a

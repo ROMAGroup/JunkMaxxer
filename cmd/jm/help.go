@@ -11,7 +11,7 @@ func isHelp(s string) bool { return s == "help" || s == "-h" || s == "-help" || 
 // take a subcommand or nothing.
 var parsesFlags = map[string]bool{"directive": true, "env": true, "exec": true, "bench": true, "cache": true, "probe": true,
 	"tune": true, "hwtest": true, "context": true, "size": true, "mcp": true, "check": true, "report": true, "ui": true,
-	"setup": true, "box": true, "deploy": true, "join": true, "devices": true, "share": true}
+	"setup": true, "box": true, "deploy": true, "join": true, "devices": true, "share": true, "run": true, "clean": true}
 
 // usageFor returns the lines of the usage text about one command, continuation lines included.
 func usageFor(name string) string {

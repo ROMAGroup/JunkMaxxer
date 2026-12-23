@@ -162,3 +162,13 @@ func TestAdviseAskRunsTheConfiguredAgentAndStoresWhatPasses(t *testing.T) {
 		t.Error("reading stored advice called the model again")
 	}
 }
+
+func TestAdviseSendsExcerptsOnlyWhenAsked(t *testing.T) {
+	adviseHome(t)
+	if text, failed := callText(t, RoleAgent, "jm_advise", `{"name":"app"}`); failed || strings.Contains(text, "module app") {
+		t.Errorf("excerpts without full: %s", text)
+	}
+	if text, failed := callText(t, RoleAgent, "jm_advise", `{"name":"app","full":true}`); failed || !strings.Contains(text, "module app") {
+		t.Errorf("no excerpts with full: %s", text)
+	}
+}

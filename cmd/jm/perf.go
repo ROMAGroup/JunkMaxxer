@@ -122,7 +122,11 @@ func (g governFlags) planBeside(shareJobs int) (govern.Plan, error) {
 	if perr == nil {
 		pol = &p
 	}
-	opt := govern.Options{Jobs: *g.jobs, PerJobMB: *g.perJobMB, Lean: *g.lean, ShareJobs: shareJobs}
+	perJob := *g.perJobMB
+	if in := share.PerJobMB(home); in > 0 && perJob == govern.DefaultPerJobMB {
+		perJob = in // inside another governed command, which said what a job here needs
+	}
+	opt := govern.Options{Jobs: *g.jobs, PerJobMB: perJob, Lean: *g.lean, ShareJobs: shareJobs}
 	fromProfile := false
 	if *g.profile != "" && opt.Jobs == 0 { // an explicit -jobs still wins
 		prof, err := tune.Load(home, *g.profile)
@@ -200,7 +204,7 @@ func cmdExec(args []string) error {
 	timeout := fs.Duration("timeout", 0, "kill the command after this long (0 = no limit)")
 	show := fs.Bool("show", false, "stream output live as well as logging it")
 	asJSON := fs.Bool("json", false, "print the result as JSON")
-	wait := fs.Duration("wait", share.DefaultWait, "how long to wait for RAM that other governed commands hold, before starting with 1 job anyway")
+	wait := fs.Duration("wait", share.DefaultWait, "how long to wait for RAM that other governed commands hold, before starting anyway with 1 job (or with -jobs, if given)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -271,6 +275,9 @@ func cmdExec(args []string) error {
 	return nil
 }
 
+// errNoRoom: a time measured beside other work says nothing about the command.
+var errNoRoom = errors.New("nothing was measured: other governed commands still hold the RAM it needs, and a run beside them would not be a clean one. Try again when they have ended (jm share lists them)")
+
 func cmdBench(args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
@@ -287,6 +294,7 @@ func cmdBench(args []string) error {
 	n := fs.Int("n", 3, "measured runs")
 	warmup := fs.Int("warmup", 0, "unrecorded runs first (warms disk/build caches so runs compare like with like)")
 	raw := fs.Bool("raw", false, "do not govern: the ungoverned baseline")
+	wait := fs.Duration("wait", share.DefaultWait, "how long to wait for RAM that other governed commands hold, before giving up")
 	timeout := fs.Duration("timeout", 0, "kill each run after this long (0 = no limit)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -318,11 +326,14 @@ func cmdBench(args []string) error {
 	opt := meter.Options{TailLines: 20, Timeout: *timeout}
 	if !*raw {
 		// Runs of one label are only comparable with one job count, so it is not lowered here.
-		_, lease, err := g.claim(p, argv, share.DefaultWait, true)
+		_, lease, err := g.claim(p, argv, *wait, true)
 		if err != nil {
 			return err
 		}
 		defer lease.Release()
+		if lease != nil && lease.Late {
+			return errNoRoom
+		}
 		opt.Env = append(p.Env(), lease.Env()...)
 	}
 	// One log file is reused while runs pass, so a batch doesn't litter the temp dir. After a

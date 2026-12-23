@@ -136,6 +136,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "mutate: nothing to mutate; run it from the repository root")
 		os.Exit(1)
 	}
+	// A package whose tests fail anyway would "catch" every mutant.
+	if out, err := exec.Command("go", "test", "-count=1", "-vet=off", "./internal/rules").CombinedOutput(); err != nil {
+		fmt.Fprintf(os.Stderr, "mutate: the tests fail without any mutant, so nothing can be said:\n%s", out)
+		os.Exit(1)
+	}
 	tmp, err := os.MkdirTemp("", "jm-mutate-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "mutate:", err)

@@ -123,7 +123,7 @@ type Host struct {
 
 	secret []byte
 	cert   tls.Certificate
-	slots  chan struct{}
+	crowd  *link.Crowd
 	web    *http.Server
 	webL   *handoff
 }
@@ -137,7 +137,7 @@ func (h *Host) Start() error {
 	if h.cert, err = link.Certificate(); err != nil {
 		return err
 	}
-	h.slots = make(chan struct{}, 16)
+	h.crowd = link.NewCrowd(16)
 	h.webL = &handoff{c: make(chan net.Conn), closed: make(chan struct{})}
 	h.web = &http.Server{Handler: h.pages(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second,
 		ErrorLog: log.New(io.Discard, "", 0)}
@@ -160,32 +160,27 @@ func (h *Host) Serve(l net.Listener) {
 			time.Sleep(100 * time.Millisecond)
 			continue
 		}
-		select {
-		case h.slots <- struct{}{}:
-			go func() {
-				defer func() { <-h.slots }()
-				h.greet(c)
-			}()
-		default:
-			c.Close() // too many at once
-		}
+		go h.greet(c, h.crowd.Enter(c))
 	}
 }
 
-func (h *Host) greet(c net.Conn) {
+func (h *Host) greet(c net.Conn, known func()) {
 	_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
 	p := &peeked{Conn: c, r: bufio.NewReader(c)}
 	first, err := p.r.Peek(1)
 	if err != nil {
+		known()
 		c.Close()
 		return
 	}
 	_ = c.SetReadDeadline(time.Time{})
 	if first[0] != 0x16 { // not a TLS handshake
+		p.closed = known // a download stays a stranger's connection until it ends
 		h.webL.give(p)
 		return
 	}
 	lc, id, err := link.Accept(p, h.cert, h.key)
+	known()
 	if err != nil {
 		h.Log("%s: %v", host(c.RemoteAddr()), err)
 		return
@@ -228,7 +223,7 @@ func (h *Host) session(c *link.Conn, id string) (Device, error) {
 		return d, retryable{err}
 	}
 	var st State
-	if kind != link.TState || json.Unmarshal(b, &st) != nil || !store.ValidName(st.Device) || id != "" && id != st.Device {
+	if kind != link.TState || json.Unmarshal(b, &st) != nil || !store.ValidName(st.Device) || st.Device != strings.ToLower(st.Device) || id != "" && id != st.Device {
 		c.Refuse("this is not how a JunkMaxxer device introduces itself")
 		return d, errors.New("a device introduced itself wrongly")
 	}
@@ -467,7 +462,24 @@ func name(d Device, a net.Addr) string {
 // peeked is a connection whose first byte has been looked at.
 type peeked struct {
 	net.Conn
-	r *bufio.Reader
+	r      *bufio.Reader
+	closed func() // set for a download: told once when it ends
+	once   sync.Once
+}
+
+// Write gives up on a reader that has stopped reading.
+func (p *peeked) Write(b []byte) (int, error) {
+	if p.closed != nil {
+		_ = p.Conn.SetWriteDeadline(time.Now().Add(link.Quiet))
+	}
+	return p.Conn.Write(b)
+}
+
+func (p *peeked) Close() error {
+	if p.closed != nil {
+		p.once.Do(p.closed)
+	}
+	return p.Conn.Close()
 }
 
 func (p *peeked) Read(b []byte) (int, error) { return p.r.Read(b) }

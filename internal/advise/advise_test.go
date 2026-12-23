@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -14,6 +16,7 @@ import (
 	"junkmaxxer/internal/agent"
 	"junkmaxxer/internal/control"
 	"junkmaxxer/internal/lab"
+	"junkmaxxer/internal/policy"
 	"junkmaxxer/internal/store"
 )
 
@@ -962,5 +965,148 @@ func TestCurrentNeverCallsAModelAndMarksOldAdvice(t *testing.T) {
 	putProfile(t, home, p)
 	if a := Current(home, tg, c); !hasNote(a.Notes, "KEPT") || !hasNote(a.Notes, "profiled after") || !Stale(home, stored) {
 		t.Errorf("notes %q", a.Notes)
+	}
+}
+
+// --- what must not leave the machine, or reach the terminal ---
+
+func TestCommandLineSecretsAreWithheld(t *testing.T) {
+	home, tg := fixture(t)
+	tg.Run = []string{"./app", "--api-key=sk-abcdefghijklmnopqrstuvwx", "--password", "hunter2hunter2", "--db", "postgres://u:s3cretpw@h/db", "sh -c 'x --token word.with.dots'"}
+	if _, err := labFor(home, &fakeRun{}).Try(tg, lab.Variant{Label: "tok", Env: []string{"API_TOKEN=sk-zyxwvutsrqponmlkjihgfe"}}); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Pack(home, tg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(c)
+	for _, s := range []string{"sk-abcdefghijklmnopqrstuvwx", "hunter2hunter2", "s3cretpw", "sk-zyxwvutsrqponmlkjihgfe", "word.with.dots"} {
+		if strings.Contains(string(b), s) {
+			t.Errorf("%q is sent to the model", s)
+		}
+	}
+	if len(c.History) != 1 || !strings.Contains(string(b), "--password") || tg.Run[2] != "--password" || tg.Run[3] != "hunter2hunter2" {
+		t.Errorf("more than the secrets changed: %s\n%q", b, tg.Run)
+	}
+}
+
+func TestExcerptsAndNotesAreRedactedAndHoldNoUserName(t *testing.T) {
+	home, tg := fixture(t)
+	user, err := os.UserHomeDir()
+	if err != nil {
+		t.Skip("no home folder")
+	}
+	write(t, filepath.Join(tg.Dir, "main.go"), "package main\n\nconst password = \"hunter2hunter2\"\n")
+	quoted, _ := json.Marshal(filepath.Join(user, "sdk"))
+	write(t, filepath.Join(tg.Dir, "tsconfig.json"), `{"typeRoots": [`+string(quoted)+`]}`)
+	write(t, filepath.Join(home, "policy.json"), `{"ram_budget_mb": 1024, "scratch_budget_gb": 1, "device": {"notes": "ask someone@example.org"}}`)
+	if _, err := policy.Load(home); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Pack(home, tg, []string{"main.go"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(c.Code.Excerpts) != 3 || !strings.Contains(c.Machine.DeviceNotes, "[email]") {
+		t.Fatalf("%+v %q", c.Code, c.Machine.DeviceNotes)
+	}
+	b, _ := json.Marshal(c)
+	for _, leak := range []string{"hunter2hunter2", "someone@", strings.Trim(string(quoted), `"`)} {
+		if strings.Contains(string(b), leak) {
+			t.Errorf("%q leaves the machine", leak)
+		}
+	}
+	for _, e := range c.Code.Excerpts {
+		if e.Path == "tsconfig.json" && !strings.Contains(e.Text, "HOME") {
+			t.Errorf("a path with doubled backslashes was missed: %s", e.Text)
+		}
+	}
+}
+
+func TestRedactKnowsSettingsFilesAndPeopleOverLines(t *testing.T) {
+	out := Redact("password=abc!def.ghi\nTOKEN=abc.def.ghi\nENV DB_PASSWORD hunter2\nrun --auth-token t.o.k now\n" +
+		"\"author\": {\n  \"name\": \"Some Person\"\n},\nauthors = [\n  \"Other Person\",\n]\n\"contributors\": [{\"name\": \"Cut Off")
+	for _, leak := range []string{"def.ghi", "hunter2", "t.o.k", "Some Person", "Other Person", "Cut Off"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("%q survived:\n%s", leak, out)
+		}
+	}
+	code := "if token = next(); token == nil {\n\tset(password.field, a)\n}\ntokens: 5"
+	if got := Redact(code); got != code {
+		t.Errorf("ordinary code was redacted:\n%s", got)
+	}
+	if !secretName("deploy/prod.env") {
+		t.Error("prod.env would be read")
+	}
+}
+
+func TestAnAgentsAnswerHoldsNoPathAndNoControlCharacters(t *testing.T) {
+	home, tg := fixture(t)
+	real, _ := json.Marshal("edit " + filepath.Join(tg.Dir, "main.go"))
+	f := &fakeAgent{answer: `{"software":[{"title":"ok\u001b]52;c;eA==\u0007","what":"a\u001b[8mb \u202e","change":` + string(real) + `}],"hardware":[]}`}
+	a, err := Build(context.Background(), home, agentOn(), with(f), tg, Options{UseAgent: true})
+	if err != nil || len(a.Software) == 0 || a.Software[0].Source != "agent" {
+		t.Fatalf("%+v %v", a, err)
+	}
+	b, _ := json.Marshal(a)
+	if strings.Contains(a.Software[0].Change, tg.Dir) || !strings.Contains(a.Software[0].Change, "TARGET") {
+		t.Errorf("the answer keeps a real path: %q", a.Software[0].Change)
+	}
+	if strings.Contains(string(b), `\u001b`) || strings.Contains(string(b), `\u0007`) || strings.ContainsRune(string(b), 0x202e) {
+		t.Errorf("control characters are stored: %s", b)
+	}
+	// The file is not signed: it is cleaned again on the way back.
+	a.Notes = []string{"x\x1b[8my"}
+	if err := Save(home, a); err != nil {
+		t.Fatal(err)
+	}
+	if a, err = Load(home, "app"); err != nil || a.Notes[0] != "x [8my" {
+		t.Errorf("%q %v", a.Notes, err)
+	}
+}
+
+func TestEveryPresetCanCarryAnAdvicePrompt(t *testing.T) {
+	for _, h := range agent.Harnesses() {
+		if argv, _ := agent.Harness(h, ""); strings.Contains(strings.Join(argv, " "), "{prompt}") {
+			t.Errorf("%s takes the prompt as an argument, which is too short for advice and unsafe through cmd.exe", h)
+		}
+	}
+}
+
+func TestALinkedTargetFolderIsSurveyed(t *testing.T) {
+	_, tg := fixture(t)
+	l := filepath.Join(t.TempDir(), "root")
+	if os.Symlink(tg.Dir, l) != nil && exec.Command("cmd", "/c", "mklink", "/J", l, tg.Dir).Run() != nil {
+		t.Skip("no links here")
+	}
+	if s, err := Scan(l, nil); err != nil || s.Files != 2 {
+		t.Errorf("files=%d err=%v, want 2", s.Files, err)
+	}
+}
+
+func TestIncludedTextIsBounded(t *testing.T) {
+	_, tg := fixture(t)
+	var include []string
+	for i := range maxIncludes + 5 {
+		name := fmt.Sprintf("f%d.txt", i)
+		write(t, filepath.Join(tg.Dir, name), strings.Repeat("x", maxInclude+500))
+		include = append(include, name)
+	}
+	s, err := Scan(tg.Dir, include)
+	if err != nil {
+		t.Fatal(err)
+	}
+	total := 0
+	for _, e := range s.Excerpts {
+		if e.Path != "go.mod" {
+			total += len(e.Text)
+		}
+		if len(e.Text) > maxInclude {
+			t.Errorf("%s: %d bytes", e.Path, len(e.Text))
+		}
+	}
+	if total != maxIncludeAll || len(s.Withheld) != maxIncludes-maxIncludeAll/maxInclude+1 {
+		t.Errorf("%d bytes included, %d refusals: %q", total, len(s.Withheld), s.Withheld)
 	}
 }

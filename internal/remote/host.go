@@ -17,6 +17,7 @@ import (
 
 	"junkmaxxer/internal/deploy"
 	"junkmaxxer/internal/link"
+	"junkmaxxer/internal/store"
 )
 
 // Find returns the device a person means: by name, whatever the case, or by the start of its ID.
@@ -71,7 +72,7 @@ func (w Caller) Connect(ctx context.Context) (*Session, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, w.Wait)
 	defer cancel()
-	got, slots := make(chan *link.Conn), make(chan struct{}, 16)
+	got, strangers := make(chan *link.Conn), link.NewCrowd(16)
 	open := map[string]net.Listener{}
 	defer func() {
 		for _, l := range open {
@@ -88,14 +89,9 @@ func (w Caller) Connect(ctx context.Context) (*Session, error) {
 				time.Sleep(50 * time.Millisecond)
 				continue
 			}
-			select {
-			case slots <- struct{}{}:
-			default:
-				raw.Close()
-				continue
-			}
+			known := strangers.Enter(raw)
 			go func() {
-				defer func() { <-slots }()
+				defer known()
 				c, _, err := link.Accept(raw, cert, func(id string) []byte {
 					if id == w.Device.ID {
 						return w.Device.Key
@@ -142,6 +138,7 @@ func (w Caller) Connect(ctx context.Context) (*Session, error) {
 				return nil, fmt.Errorf("the device introduced itself wrongly: %v", err)
 			}
 			s.Name, s.Version, s.OS = link.Clean(s.Name), link.Clean(s.Version), link.Clean(s.OS)
+			s.Home = link.Clean(s.Home)
 			s.alive = c.Alive()
 			return s, nil
 		case <-ctx.Done():
@@ -202,6 +199,10 @@ func (s *Session) answer(each func(kind byte, b []byte) error) (Reply, error) {
 		if kind == link.TResult {
 			if err := json.Unmarshal(b, &r); err != nil {
 				return r, err
+			}
+			// These are printed, and an ID even inside a command to type.
+			if r.Path = link.Clean(r.Path); r.ID != "" && !store.ValidName(r.ID) {
+				return r, errors.New("the device answered with an ID that is none")
 			}
 			if !r.OK {
 				return r, errors.New(link.Clean(r.Error))

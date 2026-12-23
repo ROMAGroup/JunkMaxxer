@@ -24,11 +24,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
+	"unicode"
 
 	"junkmaxxer/internal/control"
 )
@@ -66,8 +69,9 @@ func DefaultExploreCommand(model string) []string {
 }
 
 // Harness returns the command line for a known agent harness: how to give it one prompt and get
-// one answer back, with its tools off where the harness has such a switch. {prompt} marks where
-// the prompt goes for harnesses that take it as an argument; the others read it from stdin.
+// one answer back, with its tools off where the harness has such a switch. All of them read the
+// prompt from stdin: an argument has a length limit that an advice prompt exceeds, and cmd.exe,
+// which runs the .cmd files npm installs on Windows, would read its text as commands.
 // Only the claude entry has been run by this project; the rest follow each tool's documented
 // non-interactive mode and may need adjusting with jm agent set -command.
 func Harness(name, model string) (argv []string, ok bool) {
@@ -83,9 +87,9 @@ func Harness(name, model string) (argv []string, ok bool) {
 	case "codex":
 		return withModel([]string{"codex", "exec", "--skip-git-repo-check"}, "-m"), true // prompt on stdin
 	case "gemini":
-		return append(withModel([]string{"gemini"}, "-m"), "-p", "{prompt}"), true
+		return withModel([]string{"gemini"}, "-m"), true
 	case "opencode":
-		return append(withModel([]string{"opencode", "run"}, "-m"), "{prompt}"), true
+		return withModel([]string{"opencode", "run"}, "-m"), true
 	}
 	return nil, false
 }
@@ -213,6 +217,9 @@ func (c *cli) run(ctx context.Context, argv []string, dir, system, prompt string
 		return "", err
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	if ext := strings.ToLower(filepath.Ext(cmd.Path)); stdin == "" && (ext == ".cmd" || ext == ".bat") {
+		return "", fmt.Errorf("%s is a batch file, and cmd.exe would read the prompt's text as commands: use a command that reads the prompt from stdin (no {prompt} in it)", c.argv[0])
+	}
 	cmd.Dir = dir
 	cmd.Env = scrubbed(os.Environ())
 	cmd.Stdin = strings.NewReader(stdin)
@@ -317,7 +324,7 @@ func (a *api) once(ctx context.Context, body []byte) (text string, retry bool, e
 			} `json:"error"`
 		}
 		_ = json.Unmarshal(raw, &e)
-		msg := fmt.Errorf("API returned %d %s: %s", resp.StatusCode, e.Error.Type, e.Error.Message)
+		msg := fmt.Errorf("API returned %d %s: %s", resp.StatusCode, e.Error.Type, without(e.Error.Message, a.key))
 		switch {
 		case resp.StatusCode == 401 || resp.StatusCode == 403:
 			return "", false, fmt.Errorf("%w (check the key in the configured environment variable)", msg)
@@ -361,7 +368,23 @@ type chat struct {
 	http            *http.Client
 }
 
-func (c *chat) Describe() string { return "http endpoint " + c.url + ", model " + c.model }
+func (c *chat) Describe() string { return "http endpoint " + ShowURL(c.url) + ", model " + c.model }
+
+var reUserInfo = regexp.MustCompile(`//[^/?#]*@`)
+
+// ShowURL is an endpoint's address without a name, password or query, which may hold a credential.
+func ShowURL(s string) string {
+	s, _, _ = strings.Cut(s, "?")
+	return reUserInfo.ReplaceAllString(s, "//")
+}
+
+// without removes a key from text: servers repeat the key they refused, and errors are stored.
+func without(s, key string) string {
+	if key == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, key, "[key]")
+}
 
 func (c *chat) Ask(ctx context.Context, system, prompt string) (string, error) {
 	body, err := json.Marshal(map[string]any{
@@ -384,7 +407,11 @@ func (c *chat) Ask(ctx context.Context, system, prompt string) (string, error) {
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("could not reach %s: %w", c.url, err)
+		var ue *url.Error // its text repeats the address
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return "", fmt.Errorf("could not reach %s: %w", ShowURL(c.url), err)
 	}
 	defer resp.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
@@ -392,7 +419,7 @@ func (c *chat) Ask(ctx context.Context, system, prompt string) (string, error) {
 		return "", err
 	}
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("%s returned %d: %s", c.url, resp.StatusCode, firstLine(string(raw)))
+		return "", fmt.Errorf("%s returned %d: %s", ShowURL(c.url), resp.StatusCode, firstLine(without(string(raw), c.key)))
 	}
 	var m struct {
 		Choices []struct {
@@ -429,10 +456,21 @@ func (c *capped) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// Plain replaces what a terminal would act on, or what hides text, by spaces. A model's words and a
+// server's errors are other people's text, and they are printed.
+func Plain(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r != '\n' && r != '\t' && (unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r)) {
+			return ' '
+		}
+		return r
+	}, s)
+}
+
 func firstLine(ss ...string) string {
 	for _, s := range ss {
 		if s = strings.TrimSpace(s); s != "" {
-			line, _, _ := strings.Cut(s, "\n")
+			line, _, _ := strings.Cut(Plain(s), "\n")
 			return line[:min(len(line), 300)]
 		}
 	}

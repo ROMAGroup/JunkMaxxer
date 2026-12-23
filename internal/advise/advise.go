@@ -192,7 +192,7 @@ type Options struct {
 func Pack(home string, t lab.Target, include []string) (Context, error) {
 	c := Context{
 		Directive: directive.Text,
-		Method:    slices.Clone(method), // scrubAll rewrites strings in place
+		Method:    slices.Clone(method), // scrubFolders rewrites strings in place
 		Machine:   machineOf(home),
 		Target:    TargetInfo{Name: t.Name, Dir: t.Dir, Run: slices.Clone(t.Run), Build: slices.Clone(t.Build), Check: slices.Clone(t.Check), SameOutput: t.SameOutput},
 		Knobs:     Knobs(),
@@ -227,7 +227,13 @@ func Pack(home string, t lab.Target, include []string) (Context, error) {
 	if c.Code, err = Scan(t.Dir, include); err != nil {
 		return c, err
 	}
-	scrubAll(&c, home, t.Dir)
+	// The workload's command line and the settings tried on it can hold a credential too.
+	for _, args := range [][]string{c.Target.Run, c.Target.Build, c.Target.Check} {
+		redactArgs(args)
+	}
+	eachString(reflect.ValueOf(&c.History).Elem(), Redact)
+	eachString(reflect.ValueOf(&c.Profile).Elem(), Redact)
+	scrubFolders(reflect.ValueOf(&c).Elem(), home, t.Dir)
 	return c, nil
 }
 
@@ -261,20 +267,23 @@ func machineOf(home string) Machine {
 	return m
 }
 
-// scrubAll replaces every spelling of the machine's private folders in every string of the
-// context. Their paths usually contain the user's name, and JM_HOME holds the signing key.
-func scrubAll(c *Context, home, dir string) {
+// scrubFolders replaces every spelling of the machine's private folders in every string of v.
+// Their paths usually contain the user's name, and JM_HOME holds the signing key.
+func scrubFolders(v reflect.Value, home, dir string) {
 	type swap struct{ path, with string }
 	swaps := []swap{{home, "JM_HOME"}, {dir, "TARGET"}}
 	if abs, err := filepath.Abs(dir); err == nil && abs != dir {
 		swaps = append(swaps, swap{abs, "TARGET"})
+	}
+	if real, err := filepath.EvalSymlinks(dir); err == nil && real != dir { // what an agent started there sees
+		swaps = append(swaps, swap{real, "TARGET"})
 	}
 	if u, err := os.UserHomeDir(); err == nil {
 		swaps = append(swaps, swap{u, "HOME"})
 	}
 	// Longest first: the target and JM_HOME usually sit inside the user's home folder.
 	sort.SliceStable(swaps, func(i, j int) bool { return len(swaps[i].path) > len(swaps[j].path) })
-	eachString(reflect.ValueOf(c).Elem(), func(s string) string {
+	eachString(v, func(s string) string {
 		for _, w := range swaps {
 			s = report.ScrubPath(s, w.path, w.with)
 		}
@@ -381,8 +390,13 @@ func Load(home, name string) (Advice, error) {
 		*list = kept
 	}
 	adoptNotes(&a)
+	Clean(&a)
 	return a, nil
 }
+
+// Clean takes what a terminal would act on out of advice, which quotes a model, a command's errors
+// and an unsigned file.
+func Clean(a *Advice) { eachString(reflect.ValueOf(a).Elem(), agent.Plain) }
 
 // adoptNotes puts first, among the next steps, what to do with anything the lab judged faster:
 // a verdict changes nothing by itself, whether it came from jm advise -try or from jm lab try.
@@ -603,6 +617,9 @@ func ask(ctx context.Context, home string, ctl control.Control, newAgent func(co
 		return out
 	}
 	software, hardware = take(ans.Software, Software), take(ans.Hardware, Hardware)
+	for _, list := range []*[]Item{&software, &hardware} { // an agent that explored knows real paths
+		scrubFolders(reflect.ValueOf(list).Elem(), home, t.Dir)
+	}
 	if blind && len(software) > 0 {
 		notes = append(notes, "The agent was shown this program's file names and build files, not its source: its software items say what to look for in the code, not what is there. To have it read the code: jm advise "+t.Name+" -explore, or -include FILE for the files you choose.")
 	}
@@ -617,19 +634,23 @@ func ask(ctx context.Context, home string, ctl control.Control, newAgent func(co
 	return software, hardware, notes, nil
 }
 
-func tidy(s string, n int) string { return clip(strings.Join(strings.Fields(s), " "), n) }
+func tidy(s string, n int) string { return clip(strings.Join(strings.Fields(agent.Plain(s)), " "), n) }
 
 // sanitize turns one item of a model's answer into an Item, or says why it is left out.
 func sanitize(r rawItem, scope string, measuredKinds []string) (Item, string) {
 	it := Item{
 		Scope: scope, Source: "agent", Basis: Hypothesis, Risk: Risky,
-		Title: tidy(r.Title, 120), What: tidy(r.What, 400), Mechanism: tidy(r.Mechanism, 500),
-		Change: tidy(r.Change, 600), Rollback: tidy(r.Rollback, 300), Expected: tidy(r.Expected, 200),
 	}
 	// An agent that read files may repeat what it read; what it says is stored and shown to other
 	// agents, so it goes through the same net as the excerpts did on the way out.
-	for _, f := range []*string{&it.Title, &it.What, &it.Mechanism, &it.Change, &it.Rollback, &it.Expected} {
-		*f = Redact(*f)
+	// Before it is cut to length: half a key is not recognised as one.
+	for _, f := range []struct {
+		to   *string
+		text string
+		max  int
+	}{{&it.Title, r.Title, 120}, {&it.What, r.What, 400}, {&it.Mechanism, r.Mechanism, 500},
+		{&it.Change, r.Change, 600}, {&it.Rollback, r.Rollback, 300}, {&it.Expected, r.Expected, 200}} {
+		*f.to = tidy(Redact(agent.Plain(f.text)), f.max)
 	}
 	if strings.TrimSpace(strings.ToLower(r.Risk)) == Safe {
 		it.Risk = Safe
@@ -800,6 +821,7 @@ func build(ctx context.Context, home string, ctl control.Control, newAgent func(
 	a.Hardware, a.Notes = finish(hardware, t.Name, "H", past, a.Notes)
 	a.Next = nextSteps(t.Name, st, a.Profiled)
 	adoptNotes(&a)
+	Clean(&a)
 	return a
 }
 

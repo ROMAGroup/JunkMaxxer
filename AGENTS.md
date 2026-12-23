@@ -61,7 +61,7 @@ JunkMaxxer runs on people's own computers, so these need the operator's yes firs
 - deleting files you didn't make, unless Git tracks them in this repo; disk cleanup, registry edits
 - killing a process you don't recognise
 - system-wide settings (prefer user-level ones), antivirus exclusions, and turning any security tool off, which is never permanent. Overclocking and firmware only when they asked for it
-- switching the background service, its agent or automatic changes on or off, or installing or removing it ([`SERVICE.md`](SERVICE.md)). `jm daemon status` and `jm evolve list` show what it already found: read them before tuning by hand
+- switching the background service, its agent or automatic changes on or off, or installing or removing it (refreshing an installed service with a new build is under Working agreements; [`SERVICE.md`](SERVICE.md)). `jm daemon status` and `jm evolve list` show what it already found: read them before tuning by hand
 - `jm hwtest -run -allow-pressure`, which makes the machine stutter: print the plan and ask ([`HARDWARE_TEST.md`](HARDWARE_TEST.md))
 
 ## Other devices

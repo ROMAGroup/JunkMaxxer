@@ -295,9 +295,46 @@ func Dial(addr string, timeout time.Duration, id string, secret []byte) (*Conn, 
 	return c, nil
 }
 
+// Crowd bounds how many connections of strangers are open. A new one is never turned away, or a few
+// silent ones could keep the right device out: the oldest stranger goes instead.
+type Crowd struct {
+	mu   sync.Mutex
+	max  int
+	open []net.Conn
+}
+
+// NewCrowd allows for n strangers.
+func NewCrowd(n int) *Crowd { return &Crowd{max: n} }
+
+// Enter counts c as a stranger until known is called, because it proved itself or ended.
+func (w *Crowd) Enter(c net.Conn) (known func()) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.open) >= w.max {
+		w.open[0].Close()
+		w.open = w.open[1:]
+	}
+	w.open = append(w.open, c)
+	return func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		for i := range w.open {
+			if w.open[i] == c {
+				w.open = append(w.open[:i:i], w.open[i+1:]...)
+				return
+			}
+		}
+	}
+}
+
+// acceptWait is how long the other end may take, all in all, to prove itself.
+var acceptWait = Quiet / 2
+
 // Accept is the host's end of Dial. secret returns the secret for a pairing ("" for the code), or
 // nil if there is none. Nothing about this computer is sent before the other end is proved.
 func Accept(raw net.Conn, cert tls.Certificate, secret func(id string) []byte) (*Conn, string, error) {
+	late := time.AfterFunc(acceptWait, func() { raw.Close() })
+	defer late.Stop()
 	t := tls.Server(raw, &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{cert}, SessionTicketsDisabled: true})
 	_ = t.SetDeadline(time.Now().Add(Quiet / 2))
 	if err := t.Handshake(); err != nil {

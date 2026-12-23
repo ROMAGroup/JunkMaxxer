@@ -128,7 +128,7 @@ func cmdAgent(args []string) error {
 				fmt.Println("explore:    not set (jm advise -explore needs jm agent set -explore-command \"...\")")
 			}
 		case control.ProviderHTTP:
-			fmt.Printf("endpoint:   %s, model %s, key from $%s (set: %v; a local server needs none)\n", c.Agent.URL, c.Agent.Model, c.Agent.APIKeyEnv, os.Getenv(c.Agent.APIKeyEnv) != "")
+			fmt.Printf("endpoint:   %s, model %s, key from $%s (set: %v; a local server needs none)\n", agent.ShowURL(c.Agent.URL), c.Agent.Model, c.Agent.APIKeyEnv, os.Getenv(c.Agent.APIKeyEnv) != "")
 		default:
 			fmt.Printf("model:      %s, key from $%s (set: %v)\n", c.Agent.Model, c.Agent.APIKeyEnv, os.Getenv(c.Agent.APIKeyEnv) != "")
 		}
@@ -153,7 +153,15 @@ func cmdAgent(args []string) error {
 		}
 		home, c, err := editControl(func(c *control.Control) error {
 			if *provider != "" {
+				// The stored command belongs to the old provider. Kept, it would send prompts to
+				// another vendor than the one just chosen.
+				if *provider != control.ProviderCommand {
+					c.Agent.Command, c.Agent.Harness, c.Agent.ExploreCommand = nil, "", nil
+				}
 				c.Agent.Provider = *provider
+			}
+			if p := c.Agent.Provider; *command != "" && *harness == "" && (p == control.ProviderHTTP || p == control.ProviderAPI) {
+				return fmt.Errorf("the %s provider runs no command; add -provider command (or subscription) to use -command", p)
 			}
 			if *model != "" {
 				c.Agent.Model = *model
@@ -236,7 +244,7 @@ func cmdAgent(args []string) error {
 			return err
 		}
 		raw, jerr := agent.ExtractJSON(text)
-		fmt.Printf("answer in %.1fs: %s\n", time.Since(start).Seconds(), trunc(strings.TrimSpace(text), 200))
+		fmt.Printf("answer in %.1fs: %s\n", time.Since(start).Seconds(), trunc(strings.TrimSpace(agent.Plain(text)), 200))
 		if jerr != nil || !strings.Contains(string(raw), "42") {
 			return errors.New("the provider answered, but not with the JSON that was asked for; proposals from it would be discarded")
 		}
@@ -345,9 +353,15 @@ func updateService(home string) error {
 	}
 	was, err := stopService(home)
 	if err != nil && was { // asked to stop, but busy measuring: giving up now would leave it off
-		if waitFor(10*time.Minute, func() bool { _, alive := daemon.Running(home, time.Now()); return !alive }) {
-			err = nil
+		gone := func() bool { _, alive := daemon.Running(home, time.Now()); return !alive }
+		if !waitFor(10*time.Minute, gone) {
+			// Left in place, the request would end the service later, with nobody to start it again.
+			daemon.WithdrawStop(home)
+			if time.Sleep(time.Second); !gone() {
+				return fmt.Errorf("the service is still busy, so it keeps running the old build; try again later: %w", err)
+			}
 		}
+		err = nil
 	}
 	if err != nil {
 		return err

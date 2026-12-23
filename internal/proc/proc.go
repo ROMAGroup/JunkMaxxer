@@ -65,6 +65,8 @@ func Time(ctx context.Context, cmd *exec.Cmd, out io.Writer) (Timing, error) {
 	cmd.Stdout, cmd.Stderr = pw, pw
 	t := Timing{Start: time.Now()}
 	runErr := cmd.Start()
+	// One that could not start is an error, however long finding that out took on a busy machine.
+	ran := runErr == nil || errors.Is(runErr, context.DeadlineExceeded)
 	pw.Close()
 	copied := make(chan struct{})
 	go func() {
@@ -75,7 +77,7 @@ func Time(ctx context.Context, cmd *exec.Cmd, out io.Writer) (Timing, error) {
 		runErr = cmd.Wait()
 	}
 	t.Wall = time.Since(t.Start)
-	t.TimedOut = ctx.Err() == context.DeadlineExceeded // later, the command had already ended
+	t.TimedOut = ran && ctx.Err() == context.DeadlineExceeded // later, the command had already ended
 	select {
 	case <-copied:
 	case <-time.After(leftDelay):

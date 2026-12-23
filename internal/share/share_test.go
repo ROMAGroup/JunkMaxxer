@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"junkmaxxer/internal/store"
 )
 
 func quick(t *testing.T, beat, life time.Duration) string {
@@ -121,13 +123,13 @@ func TestManyAtOnceStayInsideTheBudget(t *testing.T) {
 }
 
 func TestADeadHolderIsForgottenAndALiveOneIsNot(t *testing.T) {
-	home := quick(t, 40*time.Millisecond, 400*time.Millisecond)
+	home := quick(t, 40*time.Millisecond, 2*time.Second)
 	dead := get(t, home, ask(4, 0))
 	close(dead.stop) // killed: no more beats, no release
 	dead.done.Wait()
 	dead.once.Do(func() {})
 	l := get(t, home, ask(4, time.Minute))
-	if l.Jobs != 4 || l.Late || l.Waited < 200*time.Millisecond {
+	if l.Jobs != 4 || l.Late || l.Waited < time.Second {
 		t.Fatalf("after a crash: %d jobs, late %v, waited %s", l.Jobs, l.Late, l.Waited)
 	}
 	time.Sleep(3 * ttl / 2)
@@ -158,14 +160,23 @@ func TestACommandInsideAnotherUsesItsShare(t *testing.T) {
 	}
 	t.Setenv(EnvVar, env[0][len(EnvVar)+1:])
 	in := get(t, home, ask(8, time.Hour))
-	if !in.Nested || in.Jobs != 4 || in.Env() != nil {
+	if !in.Nested || in.Jobs != 4 || PerJobMB(home) != 512 {
 		t.Errorf("inner: %+v", in)
 	}
+	// And one inside that one.
+	t.Setenv(EnvVar, in.Env()[0][len(EnvVar)+1:])
+	if deep := get(t, home, ask(4, time.Hour)); !deep.Nested || deep.Jobs != 4 || deep.Late {
+		t.Errorf("two levels down: %+v", deep)
+	}
+	t.Setenv(EnvVar, env[0][len(EnvVar)+1:])
 	in.Release()
 	if es, _ := List(home); len(es) != 1 {
 		t.Errorf("the inner command changed the ledger: %v", es)
 	}
 	outer.Release()
+	if left, _ := filepath.Glob(filepath.Join(home, "share", "in-*")); len(left) != 0 {
+		t.Errorf("left behind: %v", left)
+	}
 	if after := get(t, home, ask(2, 0)); after.Nested {
 		t.Error("the outer command has ended, so its share is gone")
 	}
@@ -195,5 +206,92 @@ func TestNameKeepsArgumentsOut(t *testing.T) {
 		if got := Name(argv); got != want {
 			t.Errorf("Name(%q) = %q, want %q", argv, got, want)
 		}
+	}
+}
+
+func TestInnerCommandsTogetherStayInsideTheOuterShare(t *testing.T) {
+	home := quick(t, time.Second, time.Minute)
+	outer := get(t, home, ask(4, 0)) // the whole budget
+	t.Setenv(EnvVar, outer.JobEnv()[0][len(EnvVar)+1:])
+	for range 4 { // four jobs of a jm run, each with a jm exec in it
+		if l := get(t, home, ask(4, 0)); l.Jobs != 1 || l.Late {
+			t.Errorf("a job of the outer command got %d jobs, late %v", l.Jobs, l.Late)
+		}
+	}
+	if l := get(t, home, ask(4, 0)); !l.Late {
+		t.Error("a fifth one fitted into a share of four")
+	}
+}
+
+func TestAnInnerCommandWithBiggerJobsStaysInsideTheClaim(t *testing.T) {
+	home := quick(t, time.Second, time.Minute)
+	a := ask(4, 0)
+	a.PerJobMB = 128
+	t.Setenv(EnvVar, get(t, home, a).Env()[0][len(EnvVar)+1:])
+	if mb := get(t, home, ask(4, 0)).Jobs * 512; mb > 512 {
+		t.Errorf("%d MB of jobs inside a claim of 512 MB", mb)
+	}
+}
+
+func TestAMadeUpShareIsIgnored(t *testing.T) {
+	home := quick(t, time.Second, time.Minute)
+	for _, v := range []string{"x", "../../a:b:1:1:1", ":0123456789abcdef:4:2048:512", "::4:2048:512", ":0123456789abcdef:0:0:0"} {
+		t.Setenv(EnvVar, v)
+		if l := get(t, home, ask(1, 0)); l.Nested {
+			t.Errorf("%q was believed", v)
+		}
+	}
+}
+
+func TestALeftBehindLockDoesNotForgetRunningCommands(t *testing.T) {
+	if ttl <= store.LockStaleAge+beatEvery {
+		t.Errorf("entries expire after %s, but a lock left behind can keep a holder from renewing for %s", ttl, store.LockStaleAge+beatEvery)
+	}
+}
+
+func TestASmallOneThatFitsDoesNotOvertake(t *testing.T) {
+	home := quick(t, time.Second, time.Minute)
+	get(t, home, ask(3, 0)) // one job of room is left
+	big := ask(4, time.Minute)
+	big.Least = 4
+	waits, ended := make(chan struct{}), make(chan struct{})
+	big.Note = func(string) { close(waits) }
+	ctx, cancel := context.WithCancel(context.Background())
+	go func() { defer close(ended); l, _ := Acquire(ctx, home, big); l.Release() }()
+	defer func() { cancel(); <-ended }()
+	<-waits
+	if l := get(t, home, ask(1, 500*time.Millisecond)); l.Waited < 500*time.Millisecond {
+		t.Errorf("the small one started after %s, before the big one that was first", l.Waited)
+	}
+}
+
+func TestAHolderWritesItselfBack(t *testing.T) {
+	home := quick(t, 40*time.Millisecond, time.Minute)
+	get(t, home, ask(4, 0))
+	led := machine(home)
+	for _, damage := range []string{"[]", "{"} {
+		k, err := store.Lock(led.lock()) // so that no beat is half-way
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(led.path(), []byte(damage), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		k.Unlock()
+		ok := false
+		for end := time.Now().Add(20 * time.Second); !ok && time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+			es, _ := List(home)
+			ok = len(es) == 1
+		}
+		if !ok {
+			t.Fatalf("after %q the holder never came back", damage)
+		}
+	}
+}
+
+func TestABeatFromTheFutureIsNoHolder(t *testing.T) {
+	now := time.Now()
+	if got := live([]Entry{{Token: "a", Beat: now.Add(2 * ttl)}, {Token: "b", Beat: now}}, now); len(got) != 1 || got[0].Token != "b" {
+		t.Errorf("%v", got)
 	}
 }

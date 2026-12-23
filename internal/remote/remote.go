@@ -14,6 +14,7 @@ package remote
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -199,6 +200,8 @@ func Allowed(home string) (l deploy.Link, ok bool, why string) {
 
 func record(home string, e Event) {
 	e.Time = time.Now().UTC().Truncate(time.Second)
+	// Both can hold what the other end sent. A line that is too long would hide those after it.
+	e.What, e.Result = clip(e.What, 8000), clip(e.Result, 2000)
 	b, err := json.Marshal(e)
 	if err != nil || os.MkdirAll(dir(home), 0o700) != nil {
 		return
@@ -213,6 +216,13 @@ func record(home string, e Event) {
 	}
 	_, _ = f.Write(append(b, '\n'))
 	f.Close()
+}
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return strings.ToValidUTF8(s[:n], "") + " ..."
 }
 
 // Log returns the last n lines of what was done here, oldest first.
@@ -320,15 +330,17 @@ func Addresses(ifaces []net.Interface, addrs func(net.Interface) ([]net.Addr, er
 
 // Elevated reports whether this process has administrator rights. Remote work is refused then: the
 // permission is for what the user can do, and a service started from an administrator's terminal
-// would silently turn it into more. Where neither answer can be had, it says no.
+// would silently turn it into more. Where the answer cannot be had, it says yes.
 func Elevated() bool {
 	if uid := os.Geteuid(); uid >= 0 {
 		return uid == 0
 	}
 	// The system's own: a Unix-like whoami that comes first on PATH does not know the question.
 	tool := filepath.Join(os.Getenv("SystemRoot"), "System32", "whoami.exe")
-	out, err := exec.Command(tool, "/groups").Output()
-	return err == nil && elevatedGroups(string(out))
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, tool, "/groups").Output()
+	return err != nil || !strings.Contains(string(out), "S-1-16-") || elevatedGroups(string(out))
 }
 
 // The high and the system integrity level, by their numbers: the names are translated.
@@ -337,4 +349,4 @@ func elevatedGroups(s string) bool {
 }
 
 // ErrElevated says what to do instead.
-var ErrElevated = errors.New("this terminal has administrator rights, and remote work must not get them; close it, open a normal one and repeat the command")
+var ErrElevated = errors.New("this terminal has administrator rights, or it cannot be told whether it has, and remote work must not get them; close it, open a normal one and repeat the command")

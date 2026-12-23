@@ -369,3 +369,11 @@ func TestOperatorGuideListsEveryKey(t *testing.T) {
 		}
 	}
 }
+
+func TestAMessageCannotDriveTheTerminal(t *testing.T) {
+	m := open(t, "all")
+	m.Say("not changed: \x1b]0;t\x07")
+	if strings.ContainsAny(strings.Join(m.View(), ""), "\x07") || !strings.Contains(footer(m), "]0;t") {
+		t.Errorf("%q", footer(m))
+	}
+}

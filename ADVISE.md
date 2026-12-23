@@ -51,11 +51,21 @@ a model is given the context pack and writes advice specific to the program. Any
 jm agent set -provider subscription                   # a signed-in Claude Code CLI; usage goes to that plan
 jm agent set -provider api -api-key-env ANTHROPIC_API_KEY -model claude-opus-5-6
 jm agent set -harness codex                           # another agent harness: claude, codex, gemini, opencode
-jm agent set -provider command -command "my-agent --print {prompt}"   # any CLI; without {prompt} the prompt goes to stdin
+jm agent set -provider command -command "my-agent --print"   # any CLI that reads the prompt from stdin
 jm agent set -provider http -url http://localhost:11434/v1 -model NAME  # an OpenAI-compatible endpoint; -api-key-env if it needs a key
 jm agent on
 jm agent test                                         # one real call
 ```
+
+Give a command the prompt on stdin. `{prompt}` in a command puts it on the command line instead,
+which holds 6000 characters: enough for `jm agent test`, not for advice. On Windows it is refused
+for `.cmd` and `.bat` programs, because cmd.exe would run parts of the text. Choosing another
+`-provider` drops the command stored for the old one.
+
+Only the Claude Code preset has been run by this project, with its tools off. The other presets
+run with whatever tools that program allows itself, so they may read files outside the empty
+folder they start in. Whether `-explore` keeps Claude Code from following a `CLAUDE.md` in the
+program's own folder is not tested: use it on code you trust.
 
 An API key is read from the named environment variable and never written to disk. Each advice
 request is one model call, counted against `max_calls_per_day` (`jm agent set -max-calls N`). The
@@ -97,10 +107,14 @@ A model's answer is data from an untrusted source, and so is the codebase it rea
   agent's explanation as well as its instructions, and is repeated when stored advice is loaded.
 - **Claims are checked.** An item may only say it attacks a measured problem if the profile
   contains that problem; otherwise it is labelled an unmeasured idea.
-- **Nothing leaves that should not.** Paths are replaced (`TARGET`, `JM_HOME`, `HOME`), so the
-  context holds no user name. Files with secret-looking names (`.env`, keys, credentials) are
-  never read; included text is redacted for tokens, keys and e-mail addresses; a file outside the
+- **Nothing leaves that should not.** Paths are replaced (`TARGET`, `JM_HOME`, `HOME`), so they
+  give away no user name. Files with secret-looking names (`.env`, keys, credentials) are
+  never read; included text, the workload's command line and the settings of past experiments are
+  redacted for tokens, keys, authors and e-mail addresses. That is a net, not a proof: check with
+  `-context`. A file outside the
   program's folder (including through a link) is refused.
+- **Nothing drives your terminal.** Control characters are taken out of the answer before it is
+  stored, and again when stored advice is read or printed.
 - **The lab judges.** Advice never reports a speed-up. Only `jm lab try` / `jm advise -try` do,
   with a confidence interval, and settings are applied to the lab's own runs only.
 

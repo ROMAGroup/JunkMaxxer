@@ -95,7 +95,7 @@ func Run(home string, m task.Manifest, opt chunk.Options) (task.Verdict, error) 
 		if l, err := share.Acquire(context.Background(), home, ask); err == nil {
 			defer l.Release()
 			v.Concurrency = l.Jobs
-			opt.Env = append(opt.Env, l.Env()...)
+			opt.Env = append(opt.Env, l.JobEnv()...)
 		}
 	}
 	return a.verdict, chunk.Run(home, m, a.chunks, v, opt)

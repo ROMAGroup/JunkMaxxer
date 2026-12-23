@@ -26,6 +26,7 @@ const (
 	maxExcerptAll = 12000 // bytes of all manifests together
 	maxInclude    = 8000  // bytes of one file the operator asked to include
 	maxIncludeAll = 24000
+	maxIncludes   = 20 // files asked for by name
 	maxLargest    = 8
 	maxBuildFiles = 20
 )
@@ -88,11 +89,15 @@ func Scan(root string, include []string) (Survey, error) {
 	if st, err := os.Stat(root); err != nil || !st.IsDir() {
 		return s, fmt.Errorf("%s is not a folder", root)
 	}
+	root, err := filepath.EvalSymlinks(root) // a walk does not enter a root that is itself a link
+	if err != nil {
+		return s, errors.New("the target's folder cannot be read")
+	}
 	langs := map[string]*Count{}
 	var bytesAll int64
 	var manifests []string
 	seen := 0
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			if d != nil && d.IsDir() {
 				return filepath.SkipDir // unreadable folder: survey what can be read
@@ -175,6 +180,10 @@ func Scan(root string, include []string) (Survey, error) {
 		s.Excerpts = append(s.Excerpts, e)
 	}
 	left = maxIncludeAll
+	if n := len(include) - maxIncludes; n > 0 {
+		s.Withheld = append(s.Withheld, fmt.Sprintf("%d more file(s): at most %d can be asked for at once", n, maxIncludes))
+		include = include[:maxIncludes]
+	}
 	for _, rel := range include {
 		rel = filepath.ToSlash(filepath.Clean(rel))
 		if slices.ContainsFunc(s.Excerpts, func(e Excerpt) bool { return e.Path == rel }) {
@@ -223,7 +232,7 @@ func secretName(rel string) bool {
 			return true
 		}
 	}
-	for _, suf := range []string{".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".tfstate", ".tfvars"} {
+	for _, suf := range []string{".env", ".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".kdbx", ".tfstate", ".tfvars"} {
 		if strings.HasSuffix(base, suf) {
 			return true
 		}
@@ -296,11 +305,16 @@ var (
 	// is what a secret looks like and what code (a call, a field access) does not.
 	reSecretQuoted = regexp.MustCompile(`(?i)((?:pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[a-z0-9_.-]*["']?\s*[:=]+\s*)("[^"\n]*"|'[^'\n]*')`)
 	reSecretBare   = regexp.MustCompile(`(?i)((?:pass(?:word|wd)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[a-z0-9_.-]*["']?\s*[:=]+\s*)([A-Za-z0-9+/_=~-]{4,})(\s|[,;]|$)`)
-	reBearer       = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{12,}`)
-	reURLUser      = regexp.MustCompile(`(://)[^/\s:@]+:[^/\s@]+@`)
-	reKnownKey     = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})`)
+	// Settings files and command lines: NAME=value without spaces, "ENV NAME value", "--name value".
+	reSecretTight = regexp.MustCompile(`(?i)((?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[a-z0-9_.-]*=)([^\s"'(){}\[\],;]{4,})(\s|[,;"']|$)`)
+	reSecretWord  = regexp.MustCompile(`(?im)(^\s*(?:ENV|ARG|SET)\s+[a-z0-9_]*(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[a-z0-9_]*\s+|(?:^|\s)--?[a-z0-9_-]*(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[a-z0-9_-]*\s+)([^\s-]\S*)`)
+	reBearer      = regexp.MustCompile(`(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{12,}`)
+	reURLUser     = regexp.MustCompile(`(://)[^/\s:@]+:[^/\s@]+@`)
+	reKnownKey    = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})`)
 	// Who wrote a program is not needed to make it faster, and it is a person's name and address.
 	rePerson = regexp.MustCompile(`(?im)^(\s*["']?(?:authors?|maintainers?|contributors?|email|owner)["']?\s*[:=]\s*)(.+)$`)
+	// The same, spread over lines: "author": {...}, authors = [...].
+	rePeople = regexp.MustCompile(`(?i)(["']?\b(?:authors?|maintainers?|contributors?)["']?\s*[:=]\s*)(\{[^{}]*(?:\}|\z)|\[[^\[\]]*(?:\]|\z))`)
 	reEmail  = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
 )
 
@@ -308,12 +322,28 @@ var (
 // machine. It is a net, not a proof: `jm advise NAME -context` prints exactly what would be sent,
 // and that is the check to rely on.
 func Redact(s string) string {
+	s = rePeople.ReplaceAllString(s, "${1}[withheld]")
 	s = rePerson.ReplaceAllString(s, "${1}[withheld]")
 	s = reBearer.ReplaceAllString(s, "${1}[redacted]") // first: "Authorization: Bearer X" would otherwise lose only the word Bearer
 	s = reSecretQuoted.ReplaceAllString(s, "${1}[redacted]")
 	s = reSecretBare.ReplaceAllString(s, "${1}[redacted]${3}")
+	s = reSecretTight.ReplaceAllString(s, "${1}[redacted]${3}")
+	s = reSecretWord.ReplaceAllString(s, "${1}[redacted]")
 	s = reURLUser.ReplaceAllString(s, "${1}[redacted]@")
 	s = reKnownKey.ReplaceAllString(s, "[redacted]")
 	s = reEmail.ReplaceAllString(s, "[email]")
 	return s
+}
+
+var reSecretFlag = regexp.MustCompile(`(?i)^--?[a-z0-9_-]*(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|authorization|credential)[a-z0-9_-]*$`)
+
+// redactArgs redacts a command line in place. A flag's value may be the next argument.
+func redactArgs(args []string) {
+	for i, a := range args {
+		if i > 0 && reSecretFlag.MatchString(args[i-1]) && !strings.HasPrefix(a, "--") {
+			args[i] = "[redacted]"
+			continue
+		}
+		args[i] = Redact(a)
+	}
 }

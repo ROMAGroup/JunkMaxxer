@@ -65,14 +65,18 @@ func (d *Device) Serve(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	slots := make(chan struct{}, 4) // commands of the computer that run at the same time
-	checked, barred := false, false
+	var asked time.Time             // when the rights of this service were last looked at
+	barred := false
 	for ctx.Err() == nil {
 		l, ok, _ := Allowed(d.Home)
-		if ok && !checked { // asked only where it matters: it starts a program on some systems
-			checked = true
-			if barred = d.Elevated != nil && d.Elevated(); barred {
-				d.logf("remote: not available, because this service was started with administrator rights; it is again after the next sign-in")
+		// Asked only where it matters, since it starts a program on some systems. A yes is asked
+		// again after a while: it also means that a busy computer gave no answer.
+		if ok && (asked.IsZero() || barred && time.Since(asked) > 5*time.Minute) {
+			was := barred
+			if barred = d.Elevated != nil && d.Elevated(); barred && !was {
+				d.logf("remote: not available, because this service has administrator rights, or it cannot be told whether it has; it is again after a normal sign-in")
 			}
+			asked = time.Now()
 		}
 		if ok && !barred {
 			select {
@@ -83,7 +87,7 @@ func (d *Device) Serve(ctx context.Context) {
 					go func() {
 						defer wg.Done()
 						defer func() { <-slots }()
-						d.session(ctx, c)
+						d.session(ctx, c, pairOf(l.Key))
 						d.worked()
 					}()
 				} else {
@@ -232,7 +236,17 @@ type peer struct {
 	ctx context.Context // ends with the connection, the permission or the service
 }
 
-func (d *Device) session(parent context.Context, c *link.Conn) {
+// may asks for the permission again, for the computer whose pairing the connection was made with.
+// Another one may have been paired and allowed since: that permission is not this computer's.
+func (d *Device) may(pair string) (ok bool, why string) {
+	l, ok, why := Allowed(d.Home)
+	if ok && pairOf(l.Key) != pair {
+		return false, "this device is paired with another computer now"
+	}
+	return ok, why
+}
+
+func (d *Device) session(parent context.Context, c *link.Conn, pair string) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	defer c.Close()
@@ -267,12 +281,12 @@ func (d *Device) session(parent context.Context, c *link.Conn) {
 			case <-ctx.Done():
 				return
 			case <-t.C:
-				if _, ok, _ := Allowed(d.Home); ok {
+				if ok, _ := d.may(pair); ok {
 					continue
 				}
 				// Looked at twice: a file that is just being replaced can be unreadable for a moment.
 				time.Sleep(100 * time.Millisecond)
-				if _, ok, _ := Allowed(d.Home); !ok {
+				if ok, _ := d.may(pair); !ok {
 					cancel()
 					return
 				}
@@ -290,7 +304,7 @@ func (d *Device) session(parent context.Context, c *link.Conn) {
 		if json.Unmarshal(f.b, &op) != nil {
 			return
 		}
-		if _, ok, why := Allowed(d.Home); !ok {
+		if ok, why := d.may(pair); !ok {
 			c.Refuse(why)
 			return
 		}
@@ -318,9 +332,6 @@ func (d *Device) session(parent context.Context, c *link.Conn) {
 				}
 			} else if op.Do == DoUndo {
 				what = strings.TrimSpace(op.ID + " " + r.Path)
-			}
-			if len(what) > 8000 {
-				what = strings.ToValidUTF8(what[:8000], "") + " ..."
 			}
 			record(d.Home, Event{Do: op.Do, What: what, Result: result})
 		}
@@ -364,7 +375,8 @@ func (d *Device) do(p *peer, op Op) (Reply, error) {
 	case DoUndo:
 		return d.undo(op.ID)
 	case DoLog:
-		return Reply{Log: Log(d.Home, min(max(op.N, 1), 200))}, nil
+		es := Log(d.Home, min(max(op.N, 1), 200))
+		return Reply{Log: es[len(es)-fitting(len(es), func(i int) any { return es[len(es)-1-i] }):]}, nil
 	case DoJoin:
 		return d.join(op)
 	}
@@ -497,8 +509,10 @@ func cleanExt(name string) string {
 // stopTree ends a command that this package started. Where the system has a tool that also ends
 // what the command itself started, that is used; elsewhere such children may stay.
 func stopTree(p *os.Process) error {
-	if tool, err := exec.LookPath("taskkill"); err == nil {
-		if exec.Command(tool, "/PID", strconv.Itoa(p.Pid), "/T", "/F").Run() == nil {
+	if root := os.Getenv("SystemRoot"); root != "" { // the system's own, not what is first on PATH
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if exec.CommandContext(ctx, filepath.Join(root, "System32", "taskkill.exe"), "/PID", strconv.Itoa(p.Pid), "/T", "/F").Run() == nil {
 			return nil
 		}
 	}
@@ -561,7 +575,60 @@ func (d *Device) list(op Op) (Reply, error) {
 		}
 		r.Entries = append(r.Entries, x)
 	}
+	if n := fitting(len(r.Entries), func(i int) any { return r.Entries[i] }); n < len(r.Entries) {
+		r.Entries, r.More = r.Entries[:n], true
+	}
 	return r, nil
+}
+
+// fitting is how many of n values fit into one reply, which is one frame.
+func fitting(n int, at func(int) any) int {
+	room := link.MaxFrame - 64<<10
+	for i := range n {
+		b, _ := json.Marshal(at(i))
+		if room -= len(b) + 1; room < 0 {
+			return i
+		}
+	}
+	return n
+}
+
+// guarded refuses a file in a folder that the device's policy protects. Windows has more than one
+// name for a folder (a share of the computer itself, a device path), so the folders above the file
+// are also compared by identity, and what cannot be compared is refused.
+func (d *Device) guarded(name string) error {
+	pol, err := policy.Load(d.Home)
+	if errors.Is(err, policy.ErrMissing) || err == nil && len(pol.Protect) == 0 {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("which folders are protected here is unknown, so nothing was written: %w", err)
+	}
+	if strings.HasPrefix(name, `\\.\`) || strings.HasPrefix(name, `\\?\`) {
+		return errors.New("give the ordinary path of the file; with this one it cannot be told whether its folder is protected")
+	}
+	for _, keep := range pol.Protect {
+		if _, err := store.Resolve(keep); err != nil {
+			return fmt.Errorf("which folders are protected here is unknown, so nothing was written: %w", err)
+		}
+		no := fmt.Errorf("%s is protected by this device's policy", keep)
+		if store.Inside(keep, name) {
+			return no
+		}
+		k, err := os.Stat(keep)
+		if err != nil {
+			continue // not there: nothing in it to protect
+		}
+		for at := name; ; at = filepath.Dir(at) {
+			if st, err := os.Stat(at); err == nil && os.SameFile(k, st) {
+				return no
+			}
+			if filepath.Dir(at) == at {
+				break
+			}
+		}
+	}
+	return nil
 }
 
 // now looks at the file that would be replaced.
@@ -607,14 +674,8 @@ func (d *Device) put(p *peer, op Op) (Reply, error) {
 	if op.Size < 0 || op.Size > MaxFile {
 		return r, fmt.Errorf("the file has %d MB; the limit is %d", op.Size>>20, MaxFile>>20)
 	}
-	pol, perr := policy.Load(d.Home)
-	if perr != nil && !errors.Is(perr, policy.ErrMissing) {
-		return r, fmt.Errorf("which folders are protected here is unknown, so nothing was written: %w", perr)
-	}
-	for _, keep := range pol.Protect {
-		if store.Inside(keep, name) {
-			return r, fmt.Errorf("%s is protected by this device's policy", keep)
-		}
+	if err := d.guarded(name); err != nil {
+		return r, err
 	}
 	there, _, have, err := now(name)
 	if err == nil {
@@ -799,6 +860,9 @@ func (d *Device) undo(id string) (Reply, error) {
 		return r, err
 	}
 	r.Path = c.Path
+	if err := d.guarded(c.Path); err != nil {
+		return r, err
+	}
 	there, mode, have, err := now(c.Path)
 	if err != nil {
 		return r, err
