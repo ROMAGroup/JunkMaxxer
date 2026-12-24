@@ -26,8 +26,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -212,6 +214,8 @@ You have no tools and cannot run anything. Your answer is checked by the program
 out-of-range numbers and findings that are not in the input are discarded, and any change that
 affects running work is kept only if the program's own timing shows it helped. So propose what the
 evidence supports; a proposal you cannot justify from the numbers given is worse than none.
+"earlier_corrections" is what was already proposed for these findings and what became of it: do not
+propose again what was rolled back or refused unless the numbers have changed.
 
 Answer with one JSON object and nothing else:
 {"proposals":[{"finding":"<the finding's \"key\" exactly as given>","action":"<kind>","params":{"<name>":<integer>},"reason":"<one or two sentences: the mechanism and why this hits it>"}]}
@@ -224,13 +228,68 @@ type keyed struct {
 }
 
 type agentInput struct {
-	Findings []keyed        `json:"findings"`
-	Policy   *policy.Policy `json:"policy"`
-	Interval int64          `json:"watch_interval_sec"`
-	Measured int64          `json:"measured_ram_budget_mb,omitempty"`
-	Recent   []watch.Sample `json:"recent_samples"`
-	Canary   bool           `json:"canary_configured"`
-	Allowed  []allowed      `json:"allowed_actions"`
+	Findings []keyed           `json:"findings"`
+	Machine  machine           `json:"machine"`
+	Policy   *budgets          `json:"policy"`
+	Throttle *control.Throttle `json:"throttle_in_force,omitempty"`
+	Earlier  []earlier         `json:"earlier_corrections,omitempty"`
+	Interval int64             `json:"watch_interval_sec"`
+	Measured int64             `json:"measured_ram_budget_mb,omitempty"`
+	Recent   []watch.Sample    `json:"recent_samples"`
+	Canary   bool              `json:"canary_configured"`
+	Allowed  []allowed         `json:"allowed_actions"`
+}
+
+type machine struct {
+	OS   string `json:"os"`
+	Arch string `json:"arch"`
+	CPUs int    `json:"logical_cpus"`
+}
+
+// budgets is the part of the policy a proposal is judged against. The device's name, the machine's
+// purpose and the protected paths stay here: they say whose machine it is, and no action needs them.
+type budgets struct {
+	RAMBudgetMB     int64  `json:"ram_budget_mb"`
+	CacheReserveMB  int64  `json:"cache_reserve_mb"`
+	ScratchBudgetGB int64  `json:"scratch_budget_gb"`
+	RAMTotalMB      int64  `json:"declared_ram_total_mb,omitempty"`
+	StorageKind     string `json:"storage_kind,omitempty"`
+}
+
+// earlier is what became of a proposal made before for a finding in the input.
+type earlier struct {
+	Time     time.Time `json:"time"`
+	Finding  string    `json:"finding"`
+	Action   Action    `json:"action"`
+	Status   string    `json:"status"`
+	Detail   string    `json:"detail,omitempty"`
+	BeforeMs int64     `json:"canary_before_ms,omitempty"`
+	AfterMs  int64     `json:"canary_after_ms,omitempty"`
+}
+
+const maxEarlier = 12
+
+// scrubbed takes the private folders out of text: their paths usually hold the user's name.
+func scrubbed(s, home string) string {
+	s = store.ScrubPath(s, home, "JM_HOME")
+	if user, err := os.UserHomeDir(); err == nil {
+		s = store.ScrubPath(s, user, "HOME")
+	}
+	return s
+}
+
+// earlierFor picks the newest corrections for these findings, oldest first. A failed one quotes the
+// system's error, which names files: scrubbed before it is cut, or half a path would stay.
+func earlierFor(home string, journal []Entry, findings []watch.Finding) []earlier {
+	var out []earlier
+	for i := len(journal) - 1; i >= 0 && len(out) < maxEarlier; i-- {
+		e := journal[i]
+		if slices.ContainsFunc(findings, func(f watch.Finding) bool { return f.Key() == e.Proposal.Finding }) {
+			out = append(out, earlier{e.Time, e.Proposal.Finding, e.Proposal.Action, e.Status, clip(scrubbed(e.Detail, home), 200), e.BeforeMs, e.AfterMs})
+		}
+	}
+	slices.Reverse(out)
+	return out
 }
 
 type allowed struct {
@@ -249,21 +308,35 @@ var allowedActions = []allowed{
 
 // AgentPlan asks the model for proposals and returns the ones that survive validation, plus what
 // was discarded and why. An error means the model could not be used; the caller falls back to Plan.
-func AgentPlan(ctx context.Context, home string, c agent.Client, findings []watch.Finding, st State, recent []watch.Sample) (ok []Proposal, dropped []string, err error) {
+func AgentPlan(ctx context.Context, home string, c agent.Client, findings []watch.Finding, st State, recent []watch.Sample, journal []Entry) (ok []Proposal, dropped []string, err error) {
 	if len(findings) == 0 {
 		return nil, nil, nil
 	}
 	ks := make([]keyed, len(findings))
 	for i, f := range findings {
 		ks[i] = keyed{Key: f.Key(), Finding: f}
+		// The folder for run logs is inside the user's own, so its path holds their name.
+		ks[i].Summary = strings.ReplaceAll(f.Summary, watch.LogDir(), "LOGS")
+		if _, ok := f.Data["dir"]; ok {
+			ks[i].Data = maps.Clone(f.Data)
+			delete(ks[i].Data, "dir")
+		}
 	}
-	in := agentInput{Findings: ks, Policy: st.Policy, Interval: st.Control.IntervalSec, Measured: st.MeasuredRAM,
+	in := agentInput{Findings: ks, Machine: machine{runtime.GOOS, runtime.GOARCH, runtime.NumCPU()},
+		Earlier: earlierFor(home, journal, findings), Interval: st.Control.IntervalSec, Measured: st.MeasuredRAM,
 		Recent: recent[max(0, len(recent)-12):], Canary: len(st.Control.Canary.Argv) > 0, Allowed: allowedActions}
+	if p := st.Policy; p != nil {
+		in.Policy = &budgets{p.RAMBudgetMB, p.CacheReserveMB, p.ScratchBudgetGB, p.Device.RAMTotalMB, p.Device.StorageKind}
+	}
+	if t, on := control.ActiveThrottle(home, st.Now); on {
+		in.Throttle = &t
+	}
 	payload, err := json.MarshalIndent(in, "", " ")
 	if err != nil {
 		return nil, nil, err
 	}
-	text, err := agent.Ask(ctx, home, st.Control.Agent, c, "evolve", agentSystem, string(payload))
+	// Scrubbed once more as a whole, for whatever else came to hold a path.
+	text, err := agent.AskInBackground(ctx, home, st.Control.Agent, c, "evolve", agentSystem, scrubbed(string(payload), home))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -318,9 +391,9 @@ func ParseAgent(text string, findings []watch.Finding, st State) (ok []Proposal,
 }
 
 func clip(s string, n int) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.Fields(agent.Plain(s)), " ")
 	if len(s) > n {
-		s = s[:n]
+		s = strings.ToValidUTF8(s[:n], "") // not half a character
 	}
 	return s
 }

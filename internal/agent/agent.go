@@ -147,6 +147,10 @@ type cli struct {
 	timeout time.Duration
 }
 
+// exploreTimeout is the least time an agent gets that reads files before it answers: that is many
+// model turns, and the configured limit is meant for one.
+const exploreTimeout = 10 * time.Minute
+
 func (c *cli) Describe() string { return "the " + c.argv[0] + " command" }
 
 // maxArgPrompt is the longest prompt passed as a command-line argument. Systems cap the length
@@ -167,20 +171,20 @@ func place(argv []string, prompt string) (out []string, stdin string, err error)
 		return out, prompt, nil
 	}
 	if len(prompt) > maxArgPrompt {
-		return nil, "", fmt.Errorf("the prompt is %d characters, too long to pass to %s as an argument; use a command that reads the prompt from stdin (no {prompt} in it)", len(prompt), argv[0])
+		return nil, "", fmt.Errorf("%w: the prompt is %d characters, too long to pass to %s as an argument; use a command that reads the prompt from stdin (no {prompt} in it)", errNotSent, len(prompt), argv[0])
 	}
 	return out, "", nil
 }
 
-// Explore runs the harness inside dir with its read-only file tools on. It is only ever called
-// by an explicit operator command, never by the background service.
 func (c *cli) CanExplore() bool { return len(c.explore) > 0 }
 
+// Explore runs the harness inside dir with its read-only file tools on. It is only ever called
+// by an explicit operator command, never by the background service.
 func (c *cli) Explore(ctx context.Context, dir, system, prompt string) (string, error) {
 	if len(c.explore) == 0 {
 		return "", errors.New("this agent has no read-only explore command configured (jm agent set -explore-command \"...\")")
 	}
-	return c.run(ctx, c.explore, dir, system, prompt)
+	return c.run(ctx, c.explore, dir, max(c.timeout, exploreTimeout), system, prompt)
 }
 
 // scrubbed returns the environment without variables that would switch a signed-in CLI over to
@@ -206,11 +210,11 @@ func (c *cli) Ask(ctx context.Context, system, prompt string) (string, error) {
 		return "", err
 	}
 	defer os.RemoveAll(dir)
-	return c.run(ctx, c.argv, dir, system, prompt)
+	return c.run(ctx, c.argv, dir, c.timeout, system, prompt)
 }
 
-func (c *cli) run(ctx context.Context, argv []string, dir, system, prompt string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+func (c *cli) run(ctx context.Context, argv []string, dir string, timeout time.Duration, system, prompt string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	argv, stdin, err := place(argv, system+"\n\n"+prompt)
 	if err != nil {
@@ -218,7 +222,7 @@ func (c *cli) run(ctx context.Context, argv []string, dir, system, prompt string
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	if ext := strings.ToLower(filepath.Ext(cmd.Path)); stdin == "" && (ext == ".cmd" || ext == ".bat") {
-		return "", fmt.Errorf("%s is a batch file, and cmd.exe would read the prompt's text as commands: use a command that reads the prompt from stdin (no {prompt} in it)", c.argv[0])
+		return "", fmt.Errorf("%w: %s is a batch file, and cmd.exe would read the prompt's text as commands: use a command that reads the prompt from stdin (no {prompt} in it)", errNotSent, c.argv[0])
 	}
 	cmd.Dir = dir
 	cmd.Env = scrubbed(os.Environ())
@@ -228,13 +232,22 @@ func (c *cli) run(ctx context.Context, argv []string, dir, system, prompt string
 	cmd.WaitDelay = 5 * time.Second
 	err = cmd.Run()
 	if ctx.Err() != nil {
-		return "", fmt.Errorf("%s did not answer within %s", c.argv[0], c.timeout)
+		return "", fmt.Errorf("%s did not answer within %s (jm agent set -timeout SEC allows up to 900)", argv[0], timeout)
 	}
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
-		return "", fmt.Errorf("%s failed: %w: %s", c.argv[0], err, firstLine(stderr.String(), stdout.String()))
+		// A CLI that prints an envelope says in it what went wrong: a limit reached, not signed in.
+		if _, said := unwrapCLI(stdout.Bytes()); errors.Is(said, errReported) {
+			return "", said
+		}
+		return "", fmt.Errorf("%s failed: %w: %s", argv[0], err, firstLine(stderr.String(), stdout.String()))
 	}
 	return unwrapCLI(stdout.Bytes())
 }
+
+// errNotSent marks a prompt that never left: nothing was asked, so nothing counts against the limit.
+var errNotSent = errors.New("not sent")
+
+var errReported = errors.New("the agent command reported an error")
 
 // unwrapCLI reads the Claude Code JSON envelope ({"result": "...", "is_error": false}). Output
 // that is not that envelope is returned as it is, so other agent CLIs work too.
@@ -251,7 +264,7 @@ func unwrapCLI(out []byte) (string, error) {
 		return s, nil
 	}
 	if env.IsError {
-		return "", fmt.Errorf("the agent command reported an error: %s", firstLine(*env.Result))
+		return "", fmt.Errorf("%w: %s", errReported, firstLine(*env.Result))
 	}
 	return *env.Result, nil
 }
@@ -268,7 +281,7 @@ func (a *api) Describe() string { return "api key, model " + a.model }
 func (a *api) Ask(ctx context.Context, system, prompt string) (string, error) {
 	body, err := json.Marshal(map[string]any{
 		"model":      a.model,
-		"max_tokens": 16000,
+		"max_tokens": 32000, // the model's thinking counts towards it
 		"system":     system,
 		// A refused request is re-served by a fallback model inside the same call.
 		"fallbacks": "default",
@@ -529,6 +542,21 @@ func Recent(home string, now time.Time) (int64, error) {
 	return n, sc.Err()
 }
 
+// AskInBackground is Ask for the service. It leaves half of the day's calls (rounded down) to the
+// person at the machine: a finding that stays open is asked about every few hours, which otherwise
+// uses up the whole limit before anyone runs jm advise.
+func AskInBackground(ctx context.Context, home string, a control.Agent, c Client, purpose, system, prompt string) (string, error) {
+	kept := a.MaxCallsPerDay / 2
+	used, err := Recent(home, time.Now())
+	if err != nil {
+		return "", err
+	}
+	if used >= a.MaxCallsPerDay-kept {
+		return "", fmt.Errorf("%w for the background service (%d used; %d of %d are kept for commands you run)", ErrBudget, used, kept, a.MaxCallsPerDay)
+	}
+	return Ask(ctx, home, a, c, purpose, system, prompt)
+}
+
 // Ask checks the daily limit, makes the call, and records it whether it worked or not (a failed
 // call still counts: a provider that keeps failing must not be retried without limit).
 func Ask(ctx context.Context, home string, a control.Agent, c Client, purpose, system, prompt string) (string, error) {
@@ -538,9 +566,12 @@ func Ask(ctx context.Context, home string, a control.Agent, c Client, purpose, s
 		return "", err
 	}
 	if used >= a.MaxCallsPerDay {
-		return "", fmt.Errorf("%w (%d of %d)", ErrBudget, used, a.MaxCallsPerDay)
+		return "", fmt.Errorf("%w (%d of %d; jm agent set -max-calls N allows more)", ErrBudget, used, a.MaxCallsPerDay)
 	}
 	text, askErr := c.Ask(ctx, system, prompt)
+	if errors.Is(askErr, errNotSent) {
+		return "", askErr
+	}
 	rec := Call{Time: now.UTC(), Provider: a.Provider, Purpose: purpose, OK: askErr == nil, Ms: time.Since(now).Milliseconds()}
 	if askErr != nil {
 		rec.Error = askErr.Error()

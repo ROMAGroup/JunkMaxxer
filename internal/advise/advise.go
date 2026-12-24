@@ -108,6 +108,9 @@ type Advice struct {
 	Hardware []Item    `json:"hardware"`
 	Next     []string  `json:"next,omitempty"`
 	Notes    []string  `json:"notes,omitempty"`
+	// NoAgent says a model was wanted and could not be used (switched off, no calls left, an
+	// error), so this is built-in advice only.
+	NoAgent bool `json:"no_agent,omitempty"`
 }
 
 // Machine is what is known about the computer. Nothing in it is guessed: the counts come from the
@@ -160,15 +163,16 @@ type Past struct {
 // Context is everything an optimizing agent is given about a program. `jm advise NAME -context`
 // prints it, and that print is exactly what a model would be sent.
 type Context struct {
-	Directive string       `json:"directive"`
-	Method    []string     `json:"method"`
-	Machine   Machine      `json:"machine"`
-	Target    TargetInfo   `json:"target"`
-	Profile   *lab.Profile `json:"profile,omitempty"`
-	History   []Past       `json:"history,omitempty"`
-	Code      Survey       `json:"code"`
-	Knobs     []Knob       `json:"settings_the_lab_will_try"`
-	Notes     []string     `json:"notes,omitempty"`
+	Directive string           `json:"directive"`
+	Method    []string         `json:"method"`
+	Machine   Machine          `json:"machine"`
+	Now       report.Situation `json:"situation"`
+	Target    TargetInfo       `json:"target"`
+	Profile   *lab.Profile     `json:"profile,omitempty"`
+	History   []Past           `json:"history,omitempty"`
+	Code      Survey           `json:"code"`
+	Knobs     []Knob           `json:"settings_the_lab_will_try"`
+	Notes     []string         `json:"notes,omitempty"`
 }
 
 var method = []string{
@@ -194,6 +198,7 @@ func Pack(home string, t lab.Target, include []string) (Context, error) {
 		Directive: directive.Text,
 		Method:    slices.Clone(method), // scrubFolders rewrites strings in place
 		Machine:   machineOf(home),
+		Now:       report.Now(home, time.Now()),
 		Target:    TargetInfo{Name: t.Name, Dir: t.Dir, Run: slices.Clone(t.Run), Build: slices.Clone(t.Build), Check: slices.Clone(t.Check), SameOutput: t.SameOutput},
 		Knobs:     Knobs(),
 	}
@@ -237,6 +242,7 @@ func Pack(home string, t lab.Target, include []string) (Context, error) {
 	}
 	eachString(reflect.ValueOf(&c.History).Elem(), Redact)
 	eachString(reflect.ValueOf(&c.Profile).Elem(), Redact)
+	eachString(reflect.ValueOf(&c.Now).Elem(), Redact)
 	scrubFolders(reflect.ValueOf(&c).Elem(), home, t.Dir)
 	return c, nil
 }
@@ -344,6 +350,34 @@ func Save(home string, a Advice) error {
 	return store.WriteFileAtomic(p, append(b, '\n'), 0o600)
 }
 
+// Store saves new advice and returns what the reader should be shown. Advice that a model wrote
+// was paid for: it is not replaced by built-in advice only because the model could not be used
+// this time (switched off, no calls left, signed out). That earlier advice is returned instead, and says so.
+func Store(home string, a Advice) (Advice, error) {
+	if a.NoAgent {
+		if old, err := Load(home, a.Target); err == nil && byModel(old) {
+			for _, n := range a.Notes {
+				if strings.HasPrefix(n, agentNotUsed) || strings.HasPrefix(n, agentOff) {
+					old.Notes = append(old.Notes, strings.Replace(strings.TrimPrefix(n, "Built-in advice only: "), "built-in advice only: ", "", 1))
+				}
+			}
+			old.Notes = append(old.Notes, "Shown instead is the agent's advice from "+old.Time.Local().Format("2006-01-02 15:04")+", which stays stored. For the built-in rules over the newest measurements: jm advise "+a.Target+" -rules")
+			if Stale(home, old) {
+				old.Notes = append(old.Notes, StaleNote(a.Target))
+			}
+			return old, nil
+		}
+	}
+	return a, Save(home, a)
+}
+
+const (
+	agentNotUsed = "agent not used, "
+	agentOff     = "Built-in advice only: the agent is switched off. "
+)
+
+func byModel(a Advice) bool { return a.By != "" && a.By != "rules" }
+
 // ErrNone means no advice has been stored for the target.
 var ErrNone = errors.New("no advice stored yet")
 
@@ -431,7 +465,7 @@ func Stale(home string, a Advice) bool {
 // wrote (marked when the program has been profiled since), otherwise the built-in rules over the
 // newest measurements, which cost nothing to work out again. c is the target's packed context.
 func Current(home string, t lab.Target, c Context) Advice {
-	if a, err := Load(home, t.Name); err == nil && a.By != "" && a.By != "rules" {
+	if a, err := Load(home, t.Name); err == nil && byModel(a) {
 		if Stale(home, a) {
 			a.Notes = append(a.Notes, StaleNote(t.Name))
 		}
@@ -452,8 +486,8 @@ const system = `You are the optimization adviser inside JunkMaxxer, a tool with 
   ` + directive.Text + `
 
 You are given, as JSON, everything JunkMaxxer has measured about one program on one low-spec
-machine: the machine, the program's profile with its measured inefficiencies, every past experiment
-and its verdict, a survey of the program's files, and the advice JunkMaxxer's built-in rules
+machine: the machine, its situation right now, the program's profile with its measured
+inefficiencies, every past experiment and its verdict, a survey of the program's files, and the advice JunkMaxxer's built-in rules
 already give (built_in). Write better advice than built_in: specific to this program's code, build
 files and numbers, not generic.
 
@@ -470,6 +504,11 @@ where its files live, what to keep resident. It reshapes the same work to fit th
 not become the program's default. Where a setting can express the change, give it in "env" as
 KEY=VALUE strings, using ONLY names listed in settings_the_lab_will_try; the lab will time it. Use
 the machine's real numbers (logical_cpus, parallel_jobs, ram_budget_mb).
+
+"situation" is this moment: who holds the shared RAM, a throttle, a machine slower than its usual,
+open findings, and what the hardware test measured. Use what it measured. What will pass (a busy
+or throttled machine) explains numbers and can be a reason to profile again later; it is never a
+reason for a lasting change. What "not_known" lists is not known: do not assume it.
 
 Rules:
 - Every item names its mechanism: the root cause of the slowness (compute, memory latency and
@@ -489,7 +528,9 @@ Rules:
 Answer with one JSON object and nothing else:
 {"software":[{"title":"<under 100 characters>","what":"<what the change does>","mechanism":"<root cause and why this hits it>","change":"<the exact change: file, function, setting>","rollback":"<how to undo it>","risk":"safe|risky","effort":"small|medium|large","expected":"<what should improve, without invented numbers>","attacks":"<inefficiency kind or empty>"}],
  "hardware":[{"title":"...","what":"...","mechanism":"...","change":"...","rollback":"...","risk":"safe|risky","effort":"small|medium|large","expected":"...","attacks":"...","env":["KEY=VALUE"]}]}
-At most 8 items in each list. An empty list is a valid answer.`
+At most 8 items in each list. An empty list is a valid answer. Longer text is cut off: keep "what"
+under 400 characters, "mechanism" under 500, "change" under 600, "rollback" under 300 and "expected"
+under 200.`
 
 const exploreNote = `
 
@@ -806,12 +847,14 @@ func build(ctx context.Context, home string, ctl control.Control, newAgent func(
 	switch {
 	case !opt.UseAgent:
 	case !ctl.AgentMayRun():
-		a.Notes = append(a.Notes, "Built-in advice only: the agent is switched off. With it on (jm agent on; jm agent set picks an API key, a signed-in subscription CLI, another agent harness or an HTTP endpoint) a model that has seen this program's files writes advice specific to its code.")
+		a.NoAgent = true
+		a.Notes = append(a.Notes, agentOff+"With it on (jm agent on; jm agent set picks an API key, a signed-in subscription CLI, another agent harness or an HTTP endpoint) a model that has seen this program's files writes advice specific to its code.")
 	default:
 		as, ah, notes, err := ask(ctx, home, ctl, newAgent, t, c, append(slices.Clone(software), hardware...), opt.Explore)
 		a.Notes = append(a.Notes, notes...)
 		if err != nil {
-			a.Notes = append(a.Notes, "agent not used, built-in advice only: "+clip(err.Error(), 300))
+			a.Notes = append(a.Notes, agentNotUsed+"built-in advice only: "+clip(err.Error(), 300))
+			a.NoAgent = true
 		} else {
 			software, hardware = merge(as, software), merge(ah, hardware)
 			a.By = "agent (" + agentName(ctl.Agent) + ") + rules"

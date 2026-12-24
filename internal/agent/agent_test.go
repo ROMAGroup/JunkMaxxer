@@ -300,3 +300,70 @@ func TestAnEchoedAPIKeyIsNotInTheError(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestTheEnvelopeSaysWhyACommandFailed(t *testing.T) {
+	c := &cli{argv: []string{os.Args[0], "-test.run=^TestFailingAgentProcess$", "failing-agent"}, timeout: time.Minute}
+	_, err := c.Ask(context.Background(), "", "x")
+	if err == nil || !strings.Contains(err.Error(), "LIMIT-REACHED") || strings.Contains(err.Error(), "is_error") {
+		t.Errorf("%v", err)
+	}
+}
+
+// TestFailingAgentProcess is not a test: it is the command the test above runs.
+func TestFailingAgentProcess(t *testing.T) {
+	if os.Args[len(os.Args)-1] != "failing-agent" {
+		return
+	}
+	os.Stdout.WriteString(`{"type":"result","is_error":true,"result":"LIMIT-REACHED"}`)
+	os.Exit(1)
+}
+
+func TestTheServiceIsRefusedFirst(t *testing.T) {
+	home, cfg := t.TempDir(), control.Default().Agent
+	for limit, want := range map[int64]int{0: 0, 1: 1, 2: 1, 3: 2, 4: 2} {
+		cfg.MaxCallsPerDay = limit
+		home = t.TempDir()
+		made := 0
+		for range 6 {
+			if _, err := AskInBackground(context.Background(), home, cfg, okClient{}, "evolve", "", ""); err == nil {
+				made++
+			} else if !errors.Is(err, ErrBudget) {
+				t.Fatal(err)
+			}
+		}
+		if made != want {
+			t.Errorf("limit %d: the service made %d calls, want %d", limit, made, want)
+		}
+	}
+}
+
+type okClient struct{}
+
+func (okClient) Ask(context.Context, string, string) (string, error) { return "ok", nil }
+func (okClient) Describe() string                                    { return "ok" }
+
+func TestExploringGetsTimeForManyTurns(t *testing.T) {
+	c := &cli{explore: []string{os.Args[0], "-test.run=^TestAnsweringAgentProcess$", "answering-agent"}, timeout: time.Millisecond}
+	if got, err := c.Explore(context.Background(), t.TempDir(), "", "x"); err != nil || got != "ANSWER" {
+		t.Errorf("%q %v", got, err)
+	}
+}
+
+// TestAnsweringAgentProcess is not a test: it is the command the test above runs.
+func TestAnsweringAgentProcess(t *testing.T) {
+	if os.Args[len(os.Args)-1] == "answering-agent" {
+		os.Stdout.WriteString("ANSWER")
+		os.Exit(0)
+	}
+}
+
+func TestAPromptThatWasNeverSentIsNotACall(t *testing.T) {
+	home, cfg := t.TempDir(), control.Default().Agent
+	c := &cli{argv: []string{"tool", "{prompt}"}, timeout: time.Second}
+	if _, err := Ask(context.Background(), home, cfg, c, "advise", "", strings.Repeat("x", maxArgPrompt+1)); err == nil {
+		t.Fatal("a prompt too long for an argument was accepted")
+	}
+	if n, err := Recent(home, time.Now()); n != 0 || err != nil {
+		t.Errorf("%d call(s) counted, %v", n, err)
+	}
+}

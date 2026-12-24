@@ -98,7 +98,7 @@ func cmdAdvise(args []string) error {
 		if err != nil {
 			return err
 		}
-		if err := advise.Save(home, a); err != nil {
+		if a, err = advise.Store(home, a); err != nil {
 			return err
 		}
 	}

@@ -55,7 +55,7 @@ func agentTaskTools() []tool {
 		},
 		{
 			Name:        "jm_advise",
-			Description: "Start here when asked to make a program faster. Returns (1) context: everything JunkMaxxer has measured about a lab target (this machine, the target's profile and inefficiencies, every past experiment and its verdict) and a survey of its files, with private paths and credentials removed; (2) advice: what to change, in two lists. software = changes to the program that help every user on every machine. hardware = settings that fit it to this machine only. Each item has the mechanism, the exact change, how to verify it and how to undo it. Advice is hypotheses: make a software change in a copy and have jm_lab_try judge it. Read-only: calls no model and runs nothing. TARGET in the context is the target's folder (jm_lab_list gives its path).",
+			Description: "Start here when asked to make a program faster. Returns (1) context: everything JunkMaxxer has measured about a lab target (this machine, its situation now, the target's profile and inefficiencies, every past experiment and its verdict) and a survey of its files, with private paths and credentials removed; (2) advice: what to change, in two lists. software = changes to the program that help every user on every machine. hardware = settings that fit it to this machine only. Each item has the mechanism, the exact change, how to verify it and how to undo it. Advice is hypotheses: make a software change in a copy and have jm_lab_try judge it. Read-only: calls no model and runs nothing. TARGET in the context is the target's folder (jm_lab_list gives its path).",
 			InputSchema: schema(map[string]any{
 				"name":    prop("string", "target name (see jm_lab_list)"),
 				"full":    prop("boolean", "include the excerpts of the target's build files in the context (larger)"),
@@ -164,7 +164,7 @@ func operatorTaskTools() []tool {
 	return []tool{
 		{
 			Name:        "jm_advise_ask",
-			Description: "Operator only. Have JunkMaxxer's configured agent write advice for a lab target from its measurements and a survey of its code, and store it (one call from the agent's daily limit; falls back to the built-in rules if the agent is off or fails). Returns the advice. jm_advise reads it back without a model call.",
+			Description: "Operator only. Have JunkMaxxer's configured agent write advice for a lab target from its measurements and a survey of its code, and store it (one call from the agent's daily limit; if the agent is off or fails, its earlier advice, or the built-in rules when there is none). Returns the advice. jm_advise reads it back without a model call.",
 			InputSchema: schema(map[string]any{
 				"name":    prop("string", "target name"),
 				"include": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "files in the target's folder to show the agent, relative paths"},
@@ -554,10 +554,7 @@ func runAdviseAsk(args json.RawMessage) (any, error) {
 	if err != nil {
 		return nil, errors.New(scrub(err.Error(), home))
 	}
-	if err := advise.Save(home, adv); err != nil {
-		return nil, err
-	}
-	return adv, nil
+	return advise.Store(home, adv)
 }
 
 func runLabList(json.RawMessage) (any, error) {

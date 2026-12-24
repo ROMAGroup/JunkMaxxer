@@ -102,7 +102,8 @@ JunkMaxxer does not hold a conversation with other agents. That would cost token
 is being measured. Instead:
 
 1. `jm lab plan` writes hypotheses from the profile. With the agent switched on (`jm agent on`) a
-   model writes them from the measurements; otherwise the profile's built-in suggestions are used.
+   model writes them from the same context as `jm advise` (machine, situation, profile, survey, past
+   verdicts), so it does not propose again what the lab has already judged; otherwise the profile's built-in suggestions are used.
 2. Each hypothesis becomes an item on the shared queue (`jm queue`).
 3. Any agent connected over MCP (`jm mcp`) claims one with `jm_queue_claim`, makes the change in
    a **copy** of the program, and calls `jm_lab_try` with that copy.

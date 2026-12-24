@@ -4,26 +4,29 @@ import (
 	"fmt"
 	"runtime"
 	"strings"
+	"time"
 
 	"junkmaxxer/internal/directive"
 	"junkmaxxer/internal/planner"
 	"junkmaxxer/internal/policy"
+	"junkmaxxer/internal/report"
 )
 
 // Report is the full context JunkMaxxer gives an agent: what JM is, what this machine is allowed
 // to use (declared policy), and how to optimize work for this device and for low-spec devices.
-// JunkMaxxer does not probe the OS/hardware; device facts come from policy.json.
+// Device facts are declared in policy.json; speeds and findings are JunkMaxxer's own measurements.
 type Report struct {
-	Directive            directive.Info `json:"directive"` // first, always: what every action must serve
-	About                About          `json:"about"`
-	Principles           []string       `json:"principles"`
-	RootCauseMethod      []string       `json:"root_cause_method"`
-	Runtime              Runtime        `json:"runtime"`
-	Policy               PolicyInfo     `json:"policy"`
-	Device               policy.Device  `json:"device,omitempty"`
-	GuidanceThisDevice   []string       `json:"guidance_for_this_device"`
-	GuidanceCrappyDevice []string       `json:"guidance_for_crappy_devices"`
-	HowToUse             []string       `json:"how_to_use"`
+	Directive            directive.Info   `json:"directive"` // first, always: what every action must serve
+	About                About            `json:"about"`
+	Principles           []string         `json:"principles"`
+	RootCauseMethod      []string         `json:"root_cause_method"`
+	Runtime              Runtime          `json:"runtime"`
+	Now                  report.Situation `json:"situation"` // the machine at this moment
+	Policy               PolicyInfo       `json:"policy"`
+	Device               policy.Device    `json:"device,omitempty"`
+	GuidanceThisDevice   []string         `json:"guidance_for_this_device"`
+	GuidanceCrappyDevice []string         `json:"guidance_for_crappy_devices"`
+	HowToUse             []string         `json:"how_to_use"`
 }
 
 type About struct {
@@ -61,7 +64,7 @@ func Build(home string, perJobMB int64) Report {
 		About: About{
 			Name:    "JunkMaxxer (jm)",
 			Purpose: directive.Text,
-			Note:    "JunkMaxxer does not probe OS/hardware. It enforces operator-declared policy.json budgets/protected paths and reports data-movement/feasibility. Measure before/after; do not guess.",
+			Note:    "Budgets, protected paths and device facts are declared by the operator in policy.json, not detected. Speeds, findings and job counts are measured by jm (see situation). Measure before/after; do not guess.",
 		},
 		Principles: []string{
 			"Measure first: capture baseline before/after (CPU, RAM/swap, disk, network, thermals, wall-clock). No speed claims without evidence.",
@@ -79,6 +82,7 @@ func Build(home string, perJobMB int64) Report {
 			"5. Re-measure; keep only measured wins; record rollback.",
 		},
 		Runtime: Runtime{Go: runtime.Version(), CPUs: runtime.NumCPU(), MaxProcs: runtime.GOMAXPROCS(0)},
+		Now:     report.Now(home, time.Now()),
 		HowToUse: []string{
 			"jm policy init -ram-mb N -scratch-gb N -> create policy.json with this machine's budgets (jm policy show / set / example).",
 			"jm probe           -> quick measured numbers: CPU scaling, memory latency, disk write/fsync. Measure, don't guess.",
@@ -101,7 +105,7 @@ func Build(home string, perJobMB int64) Report {
 			"jm size [dir]      -> measure directory size; use -max-mb/-max-file-mb budgets.",
 			"jm clean           -> dry-run cleanup plan; only disposable JunkMaxxer-owned areas; apply needs -confirm TOKEN.",
 			"jm work new/list/keep/disposable -> manage experiment areas (protected by default).",
-			"Use MCP tool jm_context/jm_status/jm_plan/jm_size for the same info over MCP.",
+			"Over MCP: jm_context (this), jm_report (state, then only what changed), jm_advise (before optimizing a program), jm_env (before a build), jm_status, jm_plan, jm_size.",
 		},
 	}
 	r.GuidanceCrappyDevice = crappyDeviceGuidance()

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -36,10 +37,12 @@ type world struct {
 type fakeAgent struct {
 	answer string
 	calls  int
+	prompt string
 }
 
-func (f *fakeAgent) Ask(context.Context, string, string) (string, error) {
+func (f *fakeAgent) Ask(_ context.Context, _, prompt string) (string, error) {
 	f.calls++
+	f.prompt = prompt
 	return f.answer, nil
 }
 func (f *fakeAgent) Describe() string { return "fake" }
@@ -302,5 +305,93 @@ func TestTheCanaryWaitsForRoomButNotForEver(t *testing.T) {
 	holder.Release()
 	if ms, ok := canary(w.home, c)(); !ok || len(ms) != 1 {
 		t.Errorf("with room it measures: %v %v", ms, ok)
+	}
+}
+
+func TestTheServiceLeavesCallsForThePerson(t *testing.T) {
+	w := newWorld(t)
+	w.set(func(c *control.Control) {
+		c.Enabled, c.Agent.Enabled, c.Agent.MaxCallsPerDay, c.IntervalSec = true, true, 4, 3600
+	})
+	c, _ := control.Load(w.home)
+	for range 5 { // a finding that never goes away, each time its cooldown has passed
+		if _, err := Cycle(context.Background(), w.home, c, w.deps(), false); err != nil {
+			t.Fatal(err)
+		}
+		w.now = w.now.Add(evolve.Cooldown + time.Minute)
+	}
+	if w.agent.calls != 2 {
+		t.Fatalf("the service made %d of 4 calls, want 2", w.agent.calls)
+	}
+	if _, err := agent.Ask(context.Background(), w.home, c.Agent, w.agent, "advise", "", ""); err != nil {
+		t.Fatalf("no call is left for a command: %v", err)
+	}
+}
+
+func TestTheAgentIsToldWhatWasTriedAndNotWhoseMachineItIs(t *testing.T) {
+	w := newWorld(t)
+	if _, err := policy.Save(w.home, policy.Policy{Purpose: "PRIVATE-PURPOSE", RAMBudgetMB: 8192, ScratchBudgetGB: 10,
+		Protect: []string{t.TempDir()}, Device: policy.Device{Name: "PRIVATE-NAME", RAMTotalMB: 16000}}); err != nil {
+		t.Fatal(err)
+	}
+	w.set(func(c *control.Control) { c.Enabled = true })
+	if err := control.SetThrottle(w.home, control.Throttle{JobsPct: 50, Until: w.now.Add(time.Hour), Why: "THROTTLED"}, w.now); err != nil {
+		t.Fatal(err)
+	}
+	st := evolve.State{Control: control.Default(), Now: w.now}
+	p, err := policy.Load(w.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st.Policy = &p
+	journal := []evolve.Entry{
+		{Time: w.now, Status: evolve.RolledBack, Detail: "SLOWER-CANARY", Proposal: evolve.Proposal{Finding: "logs-large", Action: evolve.Action{Kind: evolve.Advise}}},
+		{Time: w.now, Status: evolve.Applied, Detail: "UNRELATED", Proposal: evolve.Proposal{Finding: "disk-latency"}},
+	}
+	logs := watch.Finding{Kind: "logs-large", Summary: "run logs in " + watch.LogDir(), Data: map[string]any{"bytes": 5, "dir": watch.LogDir()}}
+	if _, _, err := evolve.AgentPlan(context.Background(), w.home, w.agent, []watch.Finding{logs}, st, nil, journal); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"SLOWER-CANARY", "THROTTLED", "rolled-back", `"logical_cpus"`, `"declared_ram_total_mb": 16000`, "run logs in LOGS"} {
+		if !strings.Contains(w.agent.prompt, want) {
+			t.Errorf("the prompt lacks %s", want)
+		}
+	}
+	for _, leak := range []string{"PRIVATE", "UNRELATED", `"protect"`, `"dir"`} {
+		if strings.Contains(w.agent.prompt, leak) {
+			t.Errorf("the prompt holds %s", leak)
+		}
+	}
+	if logs.Data["dir"] == nil {
+		t.Error("the finding itself was changed")
+	}
+}
+
+func TestAFailedChangeDoesNotSendThePath(t *testing.T) {
+	w := newWorld(t)
+	if _, err := policy.Save(w.home, policy.Policy{RAMBudgetMB: 8192, ScratchBudgetGB: 10}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Load(w.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := evolve.State{Control: control.Default(), Now: w.now, Policy: &p, MeasuredRAM: 4096}
+	if err := os.MkdirAll(filepath.Join(w.home, "policy.json.bak", "x"), 0o700); err != nil { // the backup cannot be written
+		t.Fatal(err)
+	}
+	if _, err := evolve.Apply(evolve.Env{Home: w.home, Auto: true}, evolve.Proposal{Finding: "ram-budget-high",
+		Action: evolve.Action{Kind: evolve.SetRAMBudget, Params: map[string]int64{"mb": 4096}}}, st, false); err != nil {
+		t.Fatal(err)
+	}
+	j, err := evolve.Journal(w.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := evolve.AgentPlan(context.Background(), w.home, w.agent, []watch.Finding{{Kind: "ram-budget-high"}}, st, nil, j); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.ReplaceAll(w.agent.prompt, `\\`, `\`); strings.Contains(got, w.home) || !strings.Contains(got, "policy.json.bak") {
+		t.Errorf("the prompt holds a private path, or not the failure: %s", got)
 	}
 }

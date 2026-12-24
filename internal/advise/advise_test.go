@@ -17,6 +17,7 @@ import (
 	"junkmaxxer/internal/control"
 	"junkmaxxer/internal/lab"
 	"junkmaxxer/internal/policy"
+	"junkmaxxer/internal/share"
 	"junkmaxxer/internal/store"
 )
 
@@ -1178,6 +1179,101 @@ func TestTokensThatAreSecretsAreNotCounts(t *testing.T) {
 		got := []string{a}
 		if redactArgs(got); got[0] != a || Redact(a) != a {
 			t.Errorf("a setting was lost: %q, %q", got[0], Redact(a))
+		}
+	}
+}
+
+func TestAFailedAgentDoesNotReplaceItsEarlierAdvice(t *testing.T) {
+	home, tg := fixture(t) // without a profile there are no built-in items to sort among
+	build := func(f *fakeAgent, opt Options) Advice {
+		t.Helper()
+		a, err := Build(context.Background(), home, agentOn(), with(f), tg, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if a, err = Store(home, a); err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	broken := &fakeAgent{err: errors.New("SIGNED-OUT")}
+	// Nothing stored yet: the built-in rules are what there is.
+	if a := build(broken, Options{UseAgent: true}); a.By != "rules" || !hasNote(a.Notes, "SIGNED-OUT") {
+		t.Fatalf("%+v", a)
+	}
+	build(&fakeAgent{answer: `{"software":[{"title":"PAID-FOR","what":"w","change":"c"}],"hardware":[]}`}, Options{UseAgent: true})
+	a := build(broken, Options{UseAgent: true})
+	if len(a.Software) == 0 || a.Software[0].Title != "PAID-FOR" || !hasNote(a.Notes, "SIGNED-OUT") || !hasNote(a.Notes, "-rules") {
+		t.Errorf("the reader is not shown the earlier advice and why: %+v", a)
+	}
+	if got, err := Load(home, "app"); err != nil || len(got.Software) == 0 || got.Software[0].Title != "PAID-FOR" || hasNote(got.Notes, "SIGNED-OUT") {
+		t.Errorf("stored: %+v %v", got, err)
+	}
+	off := agentOn()
+	off.Agent.Enabled = false
+	a, err := Build(context.Background(), home, off, nil, tg, Options{UseAgent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err = Store(home, a); err != nil || len(a.Software) == 0 || a.Software[0].Title != "PAID-FOR" || !hasNote(a.Notes, "switched off") || hasNote(a.Notes, "advice only") {
+		t.Errorf("switched off: %+v %v", a, err)
+	}
+	// Asked for by name, the rules do replace it.
+	if a := build(nil, Options{}); a.By != "rules" {
+		t.Errorf("%+v", a)
+	}
+	if got, _ := Load(home, "app"); got.By != "rules" {
+		t.Errorf("stored by %q", got.By)
+	}
+}
+
+func TestTheModelIsToldTheSituation(t *testing.T) {
+	home, tg := fixture(t)
+	if _, err := policy.Save(home, policy.Policy{RAMBudgetMB: 4096, ScratchBudgetGB: 1}); err != nil {
+		t.Fatal(err)
+	}
+	l, err := share.Acquire(context.Background(), home, share.Ask{What: "OTHER-COMMAND", Want: 2, Least: 2, PerJobMB: 512, BudgetMB: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Release()
+	if err := control.Save(home, agentOn()); err != nil {
+		t.Fatal(err)
+	}
+	if err := control.SetThrottle(home, control.Throttle{JobsPct: 50, Until: time.Now().Add(time.Hour), Why: "WHY password=hunter2hunter2"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeAgent{answer: `{"software":[],"hardware":[]}`}
+	if _, err := Build(context.Background(), home, agentOn(), with(f), tg, Options{UseAgent: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(f.prompt, "WHY") || strings.Contains(f.prompt, "hunter2") {
+		t.Error("the situation is missing its throttle, or was sent unredacted")
+	}
+	for _, want := range []string{`"situation"`, "OTHER-COMMAND", `"held_mb": 1024`, `"free_mb": 3072`, `"not_known"`} {
+		if !strings.Contains(f.prompt, want) {
+			t.Errorf("the prompt lacks %s", want)
+		}
+	}
+	if !strings.Contains(f.system, `"situation"`) {
+		t.Error("the model is not told how to read the situation")
+	}
+}
+
+func TestNamesInAddressesGoAndCountsStay(t *testing.T) {
+	for _, a := range [][]string{
+		{"https://TOPLEAK@host/x"}, {"--username=ann:LEAK"}, {"--username", "ann:LEAK"}, {"ADMIN_TOKENS=LEAK"},
+		{"--password=1234567"}, {"API_TOKENS=1234567"}, {"GITHUB_TOKENS=1234567"}, {"ADMIN_TOKENS=1234567"}, {"--auth-tokens=1234567"}, {"MAX_API_TOKENS=1234567"}, {"https://TOP@LEAK@host/x"}, {"API_TOKEN=1234567"}, {"SECRET_TOKENS=1234567"},
+	} {
+		redactArgs(a)
+		if s := strings.Join(a, " "); strings.Contains(s, "LEAK") || strings.Contains(s, "1234567") {
+			t.Errorf("%q", s)
+		}
+	}
+	for _, a := range []string{"-DMAX_TOKENS=512", "maxTokensPerBatch=4096", "tokenizerPath=models/fast.json", "ssh://git@host/x", "http://h/@scope/pkg"} {
+		got := []string{a}
+		if redactArgs(got); got[0] != a || Redact(a) != a {
+			t.Errorf("lost: %q, %q", got[0], Redact(a))
 		}
 	}
 }

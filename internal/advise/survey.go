@@ -317,13 +317,21 @@ var (
 	reKnownKey    = regexp.MustCompile(`\b(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[abprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{5,})`)
 	// Names of a language model's tokens and of a parser's: settings that advice depends on.
 	// Whole words and the plural only: ADMIN_TOKEN and NEW_RELIC_TOKEN are secrets.
-	reCountedToken = regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(?:(?:max|min|num|n|new|total|input|output|prompt|completion|context)[_-]?)+tokens(?:$|[^a-z0-9])|tokenizers?(?:$|[^a-z0-9])|token[_-]?(?:len|length|count|limit|size|type)s?(?:$|[^a-z0-9])`)
+	reCountedToken = regexp.MustCompile(`(?i)(?:^|[^a-z0-9]|-D)(?:(?:max|min|num|n|new|total|input|output|prompt|completion|context)[_-]?)+tokens(?:$|[^a-z0-9])|tokenizers?(?:[_-]?(?:path|file|dir|name))?(?:$|[^a-z0-9])|token[_-]?(?:len|length|count|limit|size|type)s?(?:$|[^a-z0-9])`)
 	reSecretName   = regexp.MustCompile(`(?i)` + secretWord)
 	// Who wrote a program is not needed to make it faster, and it is a person's name and address.
 	rePerson = regexp.MustCompile(`(?im)^(\s*["']?(?:authors?|maintainers?|contributors?|email|owner)["']?\s*[:=]\s*)(.+)$`)
 	// The same, spread over lines: "author": {...}, authors = [...], and a YAML list.
 	rePeople = regexp.MustCompile(`(?im)(["']?\b(?:authors?|maintainers?|contributors?)["']?\s*[:=]\s*)(\{[^{}]*(?:\}|\z)|\[[^\[\]]*(?:\]|\z)|(?:\s*^[ \t]*- .*$)+)`)
-	reEmail  = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
+	// A user name alone in an address is often a token.
+	reURLName = regexp.MustCompile(`(://)([^/\s:"'<>]+)@`)
+	// "tokens" with a plain number is a count, if a word of the name counts and none grants access.
+	reTokensName = regexp.MustCompile(`(?i)tokens`)
+	reCounts     = regexp.MustCompile(`(?:^|[^A-Za-z])(?i:max|num|total|limit|batch|chunk)`)
+	reGrants     = regexp.MustCompile(`(?i)api|auth|admin|access|user|bot|session|login`)
+	reCount      = regexp.MustCompile(`^\d{1,7}$`)
+
+	reEmail = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
 )
 
 // isSecretName reports whether a name still speaks of a secret without the words that only count
@@ -332,12 +340,17 @@ func isSecretName(name string) bool {
 	return reSecretName.MatchString(reCountedToken.ReplaceAllString(name, ""))
 }
 
+// isCount reports whether a setting is a number of tokens: maxTokensPerBatch=4096.
+func isCount(name, value string) bool {
+	return reCount.MatchString(value) && reCounts.MatchString(name) && !reGrants.MatchString(name) && !reSecretName.MatchString(reTokensName.ReplaceAllString(name, ""))
+}
+
 // hideValues replaces group 2 of every match whose group 1 names a secret.
 func hideValues(re *regexp.Regexp, s string) string {
 	var b strings.Builder
 	at := 0
 	for _, m := range re.FindAllStringSubmatchIndex(s, -1) {
-		if !isSecretName(s[m[2]:m[3]]) {
+		if name := s[m[2]:m[3]]; !isSecretName(name) || isCount(name, s[m[4]:m[5]]) {
 			continue
 		}
 		b.WriteString(s[at:m[4]])
@@ -360,6 +373,12 @@ func Redact(s string) string {
 	// To the last @ of the word, across several addresses in a list. A port with an @ later in the
 	// path is lost too: it cannot be told from a password.
 	s = reURLUser.ReplaceAllString(s, "${1}[redacted]@")
+	s = reURLName.ReplaceAllStringFunc(s, func(m string) string {
+		if m == "://git@" || m == "://[redacted]@" {
+			return m
+		}
+		return "://[redacted]@"
+	})
 	s = reKnownKey.ReplaceAllString(s, "[redacted]")
 	s = reEmail.ReplaceAllString(s, "[email]")
 	return s
@@ -367,7 +386,7 @@ func Redact(s string) string {
 
 var (
 	reSecretFlag = regexp.MustCompile(`(?i)^--?[a-z0-9_.-]*` + secretWord + `[a-z0-9_.-]*$`)
-	reUserArg    = regexp.MustCompile(`^(?:-u|--user=)[^:=]*:.`)
+	reUserArg    = regexp.MustCompile(`^(?:-u|--user(?:name)?=)[^:=]*:.`)
 	reSecretArg  = regexp.MustCompile(`(?is)^([a-z0-9_./=:-]*?` + secretWord + `[a-z0-9_.-]*\s*[=:]\s*)(.+)$`)
 )
 
@@ -379,11 +398,11 @@ func redactArgs(args []string) {
 		m := reSecretArg.FindStringSubmatch(a)
 		switch {
 		case reSecretFlag.MatchString(was) && isSecretName(was) && !strings.HasPrefix(a, "--"),
-			(was == "-u" || was == "--user") && strings.Contains(a, ":"):
+			(was == "-u" || was == "--user" || was == "--username") && strings.Contains(a, ":"):
 			args[i] = "[redacted]"
 		case reUserArg.MatchString(a):
 			args[i] = "[redacted]"
-		case m != nil && isSecretName(m[1]):
+		case m != nil && isSecretName(m[1]) && !isCount(m[1], m[2]):
 			args[i] = m[1] + "[redacted]"
 		default:
 			args[i] = Redact(a)

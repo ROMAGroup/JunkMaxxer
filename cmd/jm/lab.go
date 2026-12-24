@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"junkmaxxer/internal/advise"
 	"junkmaxxer/internal/agent"
 	"junkmaxxer/internal/control"
 	"junkmaxxer/internal/judge"
@@ -193,7 +194,8 @@ func cmdLab(args []string) error {
 			if err != nil {
 				return err
 			}
-			ids, by, note, err := lab.Plan(context.Background(), home, ctl, func(a control.Agent) (agent.Client, error) { return agent.New(a, os.Getenv) }, t, p)
+			ids, by, note, err := lab.Plan(context.Background(), home, ctl, func(a control.Agent) (agent.Client, error) { return agent.New(a, os.Getenv) }, t, p,
+				func() (any, error) { return advise.Pack(home, t, nil) })
 			if err != nil {
 				return err
 			}

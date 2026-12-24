@@ -515,44 +515,8 @@ func points(v []float64, n int) string {
 // letter case and slash direction, because Windows spells one folder many ways.
 func Scrub(s, home string) string { return ScrubPath(s, home, "JM_HOME") }
 
-// ScrubPath replaces every spelling of one folder's path in s with a fixed word. It is what Scrub
-// does for the home; internal/advise uses it for the other paths that must not leave the machine
-// (a program's own folder, the user's home folder: both usually contain the user's name).
-func ScrubPath(s, path, with string) string {
-	path = strings.TrimRight(path, `/\`)
-	if len(path) < 3 {
-		return s // a root: replacing it would rewrite every path in the text
-	}
-	variants := []string{path}
-	slashed, backed := strings.ReplaceAll(path, `\`, "/"), strings.ReplaceAll(path, "/", `\`)
-	// Also as JSON and source code write it, with every backslash doubled.
-	spellings := []string{slashed, backed, strings.ReplaceAll(backed, `\`, `\\`)}
-	if len(path) > 3 && path[1] == ':' { // and as Unix-like shells on Windows do
-		spellings = append(spellings, "/"+path[:1]+slashed[2:])
-	}
-	for _, v := range spellings {
-		if v != path {
-			variants = append(variants, v)
-		}
-	}
-	for _, v := range variants {
-		if len(s) < len(v) {
-			continue
-		}
-		var b strings.Builder
-		for i := 0; i < len(s); {
-			if i+len(v) <= len(s) && strings.EqualFold(s[i:i+len(v)], v) {
-				b.WriteString(with)
-				i += len(v)
-				continue
-			}
-			b.WriteByte(s[i])
-			i++
-		}
-		s = b.String()
-	}
-	return s
-}
+// ScrubPath is store.ScrubPath, for the callers that already use this package.
+func ScrubPath(s, path, with string) string { return store.ScrubPath(s, path, with) }
 
 // --- cursors ---
 
