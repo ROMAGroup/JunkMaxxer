@@ -387,8 +387,18 @@ func Redact(s string) string {
 var (
 	reSecretFlag = regexp.MustCompile(`(?i)^--?[a-z0-9_.-]*` + secretWord + `[a-z0-9_.-]*$`)
 	reUserArg    = regexp.MustCompile(`^(?:-u|--user(?:name)?=)[^:=]*:.`)
+	// Not a name and a password: options that begin with -u, and the numbers docker's --user takes
+	// (the group is the user's own or root's; any other pair could be a name and a PIN).
+	reNotUserArg = regexp.MustCompile(`^-(?:unittest|update|unsafe|url|uri|utf8)[:=]`)
+	reUserIDs    = regexp.MustCompile(`^(?:(?:-u|--user=))?(\d{1,10}):(\d{1,10})$`)
 	reSecretArg  = regexp.MustCompile(`(?is)^([a-z0-9_./=:-]*?` + secretWord + `[a-z0-9_.-]*\s*[=:]\s*)(.+)$`)
 )
+
+// isUserIDs reports whether an argument is a user and a group by number, as in docker run --user.
+func isUserIDs(a string) bool {
+	m := reUserIDs.FindStringSubmatch(a)
+	return m != nil && (m[1] == m[2] || m[2] == "0")
+}
 
 // redactArgs redacts a command line, or a list of settings, in place. Here it is known where a
 // value ends, so all of it goes: --password=X, NAME=X, "Header: X", and X after --password.
@@ -398,9 +408,9 @@ func redactArgs(args []string) {
 		m := reSecretArg.FindStringSubmatch(a)
 		switch {
 		case reSecretFlag.MatchString(was) && isSecretName(was) && !strings.HasPrefix(a, "--"),
-			(was == "-u" || was == "--user" || was == "--username") && strings.Contains(a, ":"):
+			(was == "-u" || was == "--user" || was == "--username") && strings.Contains(a, ":") && !isUserIDs(a):
 			args[i] = "[redacted]"
-		case reUserArg.MatchString(a):
+		case reUserArg.MatchString(a) && !isUserIDs(a) && !reNotUserArg.MatchString(a):
 			args[i] = "[redacted]"
 		case m != nil && isSecretName(m[1]) && !isCount(m[1], m[2]):
 			args[i] = m[1] + "[redacted]"

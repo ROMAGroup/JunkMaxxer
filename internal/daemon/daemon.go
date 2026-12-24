@@ -386,7 +386,9 @@ func Run(ctx context.Context, home string, d Deps) error {
 			logf(d.Log, now, "state %s (junkmaxxer=%v agent=%v interval=%ds)", state, ctl.Enabled, ctl.AgentMayRun(), ctl.IntervalSec)
 			if !ctl.Enabled {
 				next = time.Time{}
-				st.NextCycle = nil
+				// What was found is not looked at any more: switched on again, it would show as open
+				// until the first cycle has ended.
+				st.NextCycle, st.Findings = nil, nil
 			}
 			st.State, st.Enabled, st.AgentOn, st.Interval, dirty = state, ctl.Enabled, ctl.AgentMayRun(), ctl.IntervalSec, true
 		}

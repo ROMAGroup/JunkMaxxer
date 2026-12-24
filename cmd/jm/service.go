@@ -334,6 +334,9 @@ func launcher(home, kind string) (autostart.Entry, error) {
 // busyWait is how long an update waits for a service that is measuring.
 var busyWait = 10 * time.Minute
 
+// stopWait is how long a service that is not measuring takes at most to notice a request.
+var stopWait = 3 * daemon.Tick
+
 // updateService gives an installed service this very build. One that was stopped stays stopped, and
 // where none is installed nothing happens.
 func updateService(home string) error {
@@ -409,8 +412,8 @@ func stopService(home string) (bool, error) {
 	if err != nil || !was {
 		return was, err
 	}
-	if !waitFor(3*daemon.Tick, func() bool { _, alive := daemon.Running(home, time.Now()); return !alive }) {
-		return true, errors.New("the service did not stop within 15s; it may be in the middle of a canary run, try again shortly")
+	if !waitFor(stopWait, func() bool { _, alive := daemon.Running(home, time.Now()); return !alive }) {
+		return true, fmt.Errorf("the service did not stop within %s; it may be in the middle of a canary run, try again shortly", stopWait)
 	}
 	return true, nil
 }

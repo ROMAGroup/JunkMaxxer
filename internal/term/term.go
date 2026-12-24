@@ -75,7 +75,7 @@ var helpers = []helper{
 
 // helperTimeout bounds one helper run. PowerShell takes a third of a second on a fast machine and
 // several seconds on a slow one that has not started it since boot.
-const helperTimeout = 20 * time.Second
+var helperTimeout = 20 * time.Second
 
 // IsDevice reports whether f is a character device: a console or terminal, but also the null
 // device, and not Git Bash's terminal, which reaches a Windows program as a pipe.

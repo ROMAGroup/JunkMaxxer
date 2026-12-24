@@ -141,3 +141,72 @@ func TestAFinishedDownloadMakesRoom(t *testing.T) {
 		}
 	}
 }
+
+// soon is a download that a person starts now: it may be turned away for a moment, not for long.
+func soon(t *testing.T, addr string, within time.Duration) {
+	t.Helper()
+	c := http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	var err error
+	for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		var r *http.Response
+		if r, err = c.Get("http://" + addr + "/bin/linux-arm64"); err == nil {
+			r.Body.Close()
+			return
+		}
+	}
+	t.Errorf("no download within %v: %v", within, err)
+}
+
+func TestHalfARequestTakesNoDownloadsPlace(t *testing.T) {
+	for name, send := range map[string]string{
+		"one byte":         "G",
+		"no end":           "GET / HTTP/1.1\r\nHost: x\r\n",
+		"done, then quiet": "GET / HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBench(t, []byte("payload"))
+			for range maxDownloads {
+				c, err := net.Dial("tcp", b.addr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer c.Close()
+				_, _ = io.WriteString(c, send)
+			}
+			time.Sleep(300 * time.Millisecond) // until all of them have been looked at
+			soon(t, b.addr, 5*time.Second)
+		})
+	}
+}
+
+func TestARequestThatNeverEndsIsRefused(t *testing.T) {
+	b := newBench(t, []byte("payload"))
+	c, err := net.Dial("tcp", b.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_, _ = io.WriteString(c, "GET / HTTP/1.1\r\nX: "+strings.Repeat("x", maxRequest))
+	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+	if _, err := c.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
+		t.Errorf("still open: %v", err)
+	}
+}
+
+func TestAStalledDownloadEndsByItself(t *testing.T) {
+	b := newBench(t, make([]byte, 48<<20))
+	b.host.stall = 500 * time.Millisecond
+	for range maxDownloads {
+		c, err := net.Dial("tcp", b.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_, _ = io.WriteString(c, "GET /bin/linux-arm64 HTTP/1.1\r\nHost: x\r\n\r\n")
+		_ = c.SetReadDeadline(time.Now().Add(20 * time.Second))
+		if _, err := c.Read(make([]byte, 16)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	soon(t, b.addr, 30*time.Second) // all places were taken, and nobody closed one
+}

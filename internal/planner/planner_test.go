@@ -1,6 +1,7 @@
 package planner
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,9 +9,23 @@ import (
 
 	"junkmaxxer/internal/chunk"
 	"junkmaxxer/internal/policy"
+	"junkmaxxer/internal/share"
 	"junkmaxxer/internal/store"
 	"junkmaxxer/internal/task"
 )
+
+// The test binary doubles as a task's command: it writes down what a governed command inside the
+// task would take one job to need.
+func TestMain(m *testing.M) {
+	if len(os.Args) == 5 && os.Args[1] == "say-share" {
+		said := []byte(fmt.Sprint(share.PerJobMB(os.Args[2])))
+		if os.WriteFile(os.Args[3], said, 0o600) != nil || os.WriteFile(filepath.Join(os.Args[4], "out"), said, 0o600) != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
 
 func manifest(t *testing.T, source, out string) task.Manifest {
 	t.Helper()
@@ -58,5 +73,28 @@ func TestTasksStayOutOfTheHomeAndProtectedPlaces(t *testing.T) {
 				t.Error("a refused task left task state behind")
 			}
 		})
+	}
+}
+
+func TestTheCommandsOfATaskGetItsShare(t *testing.T) {
+	t.Setenv(share.EnvVar, "")
+	home, src, said := filepath.Join(t.TempDir(), "home"), t.TempDir(), filepath.Join(t.TempDir(), "said")
+	if err := os.WriteFile(filepath.Join(src, "in.dat"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := policy.Save(home, policy.Policy{RAMBudgetMB: 4096, ScratchBudgetGB: 10, OutputBudgetGB: 10}); err != nil {
+		t.Fatal(err)
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := manifest(t, src, "")
+	m.MemMB, m.Command = 384, []string{exe, "say-share", home, said, "{out}"}
+	if _, err := Run(home, m, chunk.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(said); string(b) != "384" {
+		t.Errorf("inside the task one job is said to need %q MB, want 384", b)
 	}
 }

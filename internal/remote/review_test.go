@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -240,5 +242,75 @@ func TestAnIDFromTheDeviceIsChecked(t *testing.T) {
 	defer s.Kill()
 	if r, err := s.Do(Op{Do: DoUndo}); err == nil {
 		t.Errorf("%q would be printed inside a command to type", r.ID)
+	}
+}
+
+func TestADriveLetterIsNoWayIntoAProtectedFolder(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows has drive letters")
+	}
+	p, at := newPair(t), t.TempDir()
+	protect(t, p, at)
+	old := realDrive
+	defer func() { realDrive = old }()
+	asked := ""
+	realDrive = func(vol string) error { asked += vol; return errors.New("a folder") }
+	if p.d.guarded(`q:\x`) == nil || asked != "q:" {
+		t.Errorf("another letter: allowed, or not looked at (%q)", asked)
+	}
+	asked = ""
+	if err := p.d.guarded(filepath.Join(t.TempDir(), "x")); err != nil || asked != "" {
+		t.Errorf("the protected folder's own drive: %v, asked about %q", err, asked)
+	}
+	realDrive = func(string) error { return nil }
+	if err := p.d.guarded(`q:\x`); err != nil {
+		t.Errorf("a second real drive is refused: %v", err)
+	}
+}
+
+func TestIsSubst(t *testing.T) {
+	list := "Q:\\: => C:\\keep\r\nR:\\: => UNC\\host\\share\r\n"
+	for vol, want := range map[string]bool{"Q:": true, "q:": true, "R:": true, "C:": false, "D:": false} {
+		if isSubst(list, vol) != want {
+			t.Errorf("%s: want %v", vol, want)
+		}
+	}
+	if isSubst("", "Q:") {
+		t.Error("nothing is mapped")
+	}
+}
+
+// With the system's own tools. Making a drive letter changes the desktop of whoever is signed in,
+// so that half runs only on a machine that is there for tests.
+func TestRealDrive(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows has drive letters")
+	}
+	if err := realDrive(filepath.VolumeName(os.Getenv("SystemRoot"))); err != nil {
+		t.Errorf("the system drive: %v", err)
+	}
+	if os.Getenv("CI") != "" {
+		at, vol := t.TempDir(), ""
+		for c := 'Z'; c > 'F' && vol == ""; c-- {
+			if _, err := os.Stat(string(c) + `:\`); err != nil && exec.Command("subst", string(c)+":", at).Run() == nil {
+				vol = string(c) + ":"
+			}
+		}
+		if vol == "" {
+			t.Fatal("no drive letter could be made")
+		}
+		defer func() { _ = exec.Command("subst", vol, "/D").Run() }()
+		if realDrive(vol) == nil {
+			t.Errorf("%s stands for a folder and is taken for a drive", vol)
+		}
+		p := newPair(t)
+		protect(t, p, filepath.Dir(at)) // the letter begins inside it
+		if p.d.guarded(vol+`\x`) == nil {
+			t.Error("a way into the protected folder")
+		}
+	}
+	t.Setenv("SystemRoot", t.TempDir())
+	if realDrive("C:") == nil {
+		t.Error("without the tools it cannot be told, and was allowed")
 	}
 }

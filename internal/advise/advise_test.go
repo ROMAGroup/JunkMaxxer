@@ -1264,16 +1264,26 @@ func TestNamesInAddressesGoAndCountsStay(t *testing.T) {
 	for _, a := range [][]string{
 		{"https://TOPLEAK@host/x"}, {"--username=ann:LEAK"}, {"--username", "ann:LEAK"}, {"ADMIN_TOKENS=LEAK"},
 		{"--password=1234567"}, {"API_TOKENS=1234567"}, {"GITHUB_TOKENS=1234567"}, {"ADMIN_TOKENS=1234567"}, {"--auth-tokens=1234567"}, {"MAX_API_TOKENS=1234567"}, {"https://TOP@LEAK@host/x"}, {"API_TOKEN=1234567"}, {"SECRET_TOKENS=1234567"},
+		{"MAX_TOKENSKEY=LEAK"}, {"TOKENIZERKEY=LEAK"}, {"--user=1000:1234567"}, {"-u", "1000:1234567"}, {"-u1000:1234567"}, {"-unittester:LEAK"}, {"-url:https://u:LEAK@h/x"}, {"--username=1234567:1234567"},
 	} {
 		redactArgs(a)
 		if s := strings.Join(a, " "); strings.Contains(s, "LEAK") || strings.Contains(s, "1234567") {
 			t.Errorf("%q", s)
 		}
 	}
-	for _, a := range []string{"-DMAX_TOKENS=512", "maxTokensPerBatch=4096", "tokenizerPath=models/fast.json", "ssh://git@host/x", "http://h/@scope/pkg"} {
+	for _, a := range []string{"-DMAX_TOKENS=512", "maxTokensPerBatch=4096", "tokenizerPath=models/fast.json", "ssh://git@host/x", "http://h/@scope/pkg", "--user=1000:1000", "-u1000:0", "-unittest:x"} {
 		got := []string{a}
 		if redactArgs(got); got[0] != a || Redact(a) != a {
 			t.Errorf("lost: %q, %q", got[0], Redact(a))
+		}
+	}
+}
+
+func TestTheUserOfAContainerStays(t *testing.T) {
+	for _, flag := range []string{"-u", "--user"} {
+		a := []string{"docker", "run", flag, "1000:1000", "image"}
+		if redactArgs(a); a[3] != "1000:1000" {
+			t.Errorf("%q", a)
 		}
 	}
 }

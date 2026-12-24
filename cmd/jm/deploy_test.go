@@ -1,13 +1,16 @@
 package main
 
 import (
+	"encoding/json"
 	"flag"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"junkmaxxer/internal/daemon"
 	"junkmaxxer/internal/deploy"
 )
 
@@ -112,5 +115,40 @@ func TestDaemonUpdate(t *testing.T) {
 	}
 	if _, err := os.Stat(bin + ".new"); err == nil {
 		t.Error("left a temporary file")
+	}
+}
+
+// A service in the middle of a long measurement answers no request. The update gives up, and must
+// not leave the request behind: it would end the service later, with nobody to start it again.
+func TestAnUpdateGivesUpOnABusyService(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "h")
+	t.Setenv("JM_HOME", home)
+	busy, stop := busyWait, stopWait
+	busyWait, stopWait = 300*time.Millisecond, 300*time.Millisecond
+	defer func() { busyWait, stopWait = busy, stop }()
+	bin, err := serviceBinary(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, _ := json.Marshal(daemon.Status{PID: 1, Token: "busy", State: "watching", Heartbeat: time.Now().UTC()})
+	for name, b := range map[string][]byte{bin: []byte("the old one"), filepath.Join(daemon.Dir(home), "status.json"): s} {
+		if err := os.MkdirAll(filepath.Dir(name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, b, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := updateService(home); err == nil || !strings.Contains(err.Error(), "still busy") {
+		t.Errorf("%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(daemon.Dir(home), "stop")); err == nil {
+		t.Error("the request to stop was left behind")
+	}
+	if b, _ := os.ReadFile(bin); string(b) != "the old one" {
+		t.Error("the binary of a running service was replaced")
+	}
+	if _, alive := daemon.Running(home, time.Now()); !alive {
+		t.Error("the service counts as stopped")
 	}
 }
