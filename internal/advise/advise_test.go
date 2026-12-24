@@ -1215,7 +1215,7 @@ func TestAFailedAgentDoesNotReplaceItsEarlierAdvice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a, err = Store(home, a); err != nil || len(a.Software) == 0 || a.Software[0].Title != "PAID-FOR" || !hasNote(a.Notes, "switched off") {
+	if a, err = Store(home, a); err != nil || len(a.Software) == 0 || a.Software[0].Title != "PAID-FOR" || !hasNote(a.Notes, "switched off") || hasNote(a.Notes, "advice only") {
 		t.Errorf("switched off: %+v %v", a, err)
 	}
 	// Asked for by name, the rules do replace it.
@@ -1263,7 +1263,7 @@ func TestTheModelIsToldTheSituation(t *testing.T) {
 func TestNamesInAddressesGoAndCountsStay(t *testing.T) {
 	for _, a := range [][]string{
 		{"https://TOPLEAK@host/x"}, {"--username=ann:LEAK"}, {"--username", "ann:LEAK"}, {"ADMIN_TOKENS=LEAK"},
-		{"--password=1234567"}, {"API_TOKENS=1234567"}, {"ADMIN_TOKENS=1234567"}, {"--auth-tokens=1234567"}, {"MAX_API_TOKENS=1234567"}, {"https://TOP@LEAK@host/x"}, {"API_TOKEN=1234567"}, {"SECRET_TOKENS=1234567"},
+		{"--password=1234567"}, {"API_TOKENS=1234567"}, {"GITHUB_TOKENS=1234567"}, {"ADMIN_TOKENS=1234567"}, {"--auth-tokens=1234567"}, {"MAX_API_TOKENS=1234567"}, {"https://TOP@LEAK@host/x"}, {"API_TOKEN=1234567"}, {"SECRET_TOKENS=1234567"},
 	} {
 		redactArgs(a)
 		if s := strings.Join(a, " "); strings.Contains(s, "LEAK") || strings.Contains(s, "1234567") {

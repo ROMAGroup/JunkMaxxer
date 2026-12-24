@@ -358,7 +358,7 @@ func Store(home string, a Advice) (Advice, error) {
 		if old, err := Load(home, a.Target); err == nil && byModel(old) {
 			for _, n := range a.Notes {
 				if strings.HasPrefix(n, agentNotUsed) || strings.HasPrefix(n, agentOff) {
-					old.Notes = append(old.Notes, n)
+					old.Notes = append(old.Notes, strings.Replace(strings.TrimPrefix(n, "Built-in advice only: "), "built-in advice only: ", "", 1))
 				}
 			}
 			old.Notes = append(old.Notes, "Shown instead is the agent's advice from "+old.Time.Local().Format("2006-01-02 15:04")+", which stays stored. For the built-in rules over the newest measurements: jm advise "+a.Target+" -rules")

@@ -269,13 +269,23 @@ type earlier struct {
 
 const maxEarlier = 12
 
-// earlierFor picks the newest corrections for these findings, oldest first.
-func earlierFor(journal []Entry, findings []watch.Finding) []earlier {
+// scrubbed takes the private folders out of text: their paths usually hold the user's name.
+func scrubbed(s, home string) string {
+	s = store.ScrubPath(s, home, "JM_HOME")
+	if user, err := os.UserHomeDir(); err == nil {
+		s = store.ScrubPath(s, user, "HOME")
+	}
+	return s
+}
+
+// earlierFor picks the newest corrections for these findings, oldest first. A failed one quotes the
+// system's error, which names files: scrubbed before it is cut, or half a path would stay.
+func earlierFor(home string, journal []Entry, findings []watch.Finding) []earlier {
 	var out []earlier
 	for i := len(journal) - 1; i >= 0 && len(out) < maxEarlier; i-- {
 		e := journal[i]
 		if slices.ContainsFunc(findings, func(f watch.Finding) bool { return f.Key() == e.Proposal.Finding }) {
-			out = append(out, earlier{e.Time, e.Proposal.Finding, e.Proposal.Action, e.Status, clip(e.Detail, 200), e.BeforeMs, e.AfterMs})
+			out = append(out, earlier{e.Time, e.Proposal.Finding, e.Proposal.Action, e.Status, clip(scrubbed(e.Detail, home), 200), e.BeforeMs, e.AfterMs})
 		}
 	}
 	slices.Reverse(out)
@@ -313,7 +323,7 @@ func AgentPlan(ctx context.Context, home string, c agent.Client, findings []watc
 		}
 	}
 	in := agentInput{Findings: ks, Machine: machine{runtime.GOOS, runtime.GOARCH, runtime.NumCPU()},
-		Earlier: earlierFor(journal, findings), Interval: st.Control.IntervalSec, Measured: st.MeasuredRAM,
+		Earlier: earlierFor(home, journal, findings), Interval: st.Control.IntervalSec, Measured: st.MeasuredRAM,
 		Recent: recent[max(0, len(recent)-12):], Canary: len(st.Control.Canary.Argv) > 0, Allowed: allowedActions}
 	if p := st.Policy; p != nil {
 		in.Policy = &budgets{p.RAMBudgetMB, p.CacheReserveMB, p.ScratchBudgetGB, p.Device.RAMTotalMB, p.Device.StorageKind}
@@ -325,12 +335,8 @@ func AgentPlan(ctx context.Context, home string, c agent.Client, findings []watc
 	if err != nil {
 		return nil, nil, err
 	}
-	// An earlier correction that failed quotes the system's error, which names files.
-	text := store.ScrubPath(string(payload), home, "JM_HOME")
-	if user, uerr := os.UserHomeDir(); uerr == nil {
-		text = store.ScrubPath(text, user, "HOME")
-	}
-	text, err = agent.AskInBackground(ctx, home, st.Control.Agent, c, "evolve", agentSystem, text)
+	// Scrubbed once more as a whole, for whatever else came to hold a path.
+	text, err := agent.AskInBackground(ctx, home, st.Control.Agent, c, "evolve", agentSystem, scrubbed(string(payload), home))
 	if err != nil {
 		return nil, nil, err
 	}
