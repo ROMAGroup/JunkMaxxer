@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -333,6 +334,10 @@ func TestTheAgentIsToldWhatWasTriedAndNotWhoseMachineItIs(t *testing.T) {
 		Protect: []string{t.TempDir()}, Device: policy.Device{Name: "PRIVATE-NAME", RAMTotalMB: 16000}}); err != nil {
 		t.Fatal(err)
 	}
+	w.set(func(c *control.Control) { c.Enabled = true })
+	if err := control.SetThrottle(w.home, control.Throttle{JobsPct: 50, Until: w.now.Add(time.Hour), Why: "THROTTLED"}, w.now); err != nil {
+		t.Fatal(err)
+	}
 	st := evolve.State{Control: control.Default(), Now: w.now}
 	p, err := policy.Load(w.home)
 	if err != nil {
@@ -347,7 +352,7 @@ func TestTheAgentIsToldWhatWasTriedAndNotWhoseMachineItIs(t *testing.T) {
 	if _, _, err := evolve.AgentPlan(context.Background(), w.home, w.agent, []watch.Finding{logs}, st, nil, journal); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"SLOWER-CANARY", "rolled-back", `"logical_cpus"`, `"declared_ram_total_mb": 16000`, "run logs in LOGS"} {
+	for _, want := range []string{"SLOWER-CANARY", "THROTTLED", "rolled-back", `"logical_cpus"`, `"declared_ram_total_mb": 16000`, "run logs in LOGS"} {
 		if !strings.Contains(w.agent.prompt, want) {
 			t.Errorf("the prompt lacks %s", want)
 		}
@@ -359,5 +364,34 @@ func TestTheAgentIsToldWhatWasTriedAndNotWhoseMachineItIs(t *testing.T) {
 	}
 	if logs.Data["dir"] == nil {
 		t.Error("the finding itself was changed")
+	}
+}
+
+func TestAFailedChangeDoesNotSendThePath(t *testing.T) {
+	w := newWorld(t)
+	if _, err := policy.Save(w.home, policy.Policy{RAMBudgetMB: 8192, ScratchBudgetGB: 10}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := policy.Load(w.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := evolve.State{Control: control.Default(), Now: w.now, Policy: &p, MeasuredRAM: 4096}
+	if err := os.MkdirAll(filepath.Join(w.home, "policy.json.bak", "x"), 0o700); err != nil { // the backup cannot be written
+		t.Fatal(err)
+	}
+	if _, err := evolve.Apply(evolve.Env{Home: w.home, Auto: true}, evolve.Proposal{Finding: "ram-budget-high",
+		Action: evolve.Action{Kind: evolve.SetRAMBudget, Params: map[string]int64{"mb": 4096}}}, st, false); err != nil {
+		t.Fatal(err)
+	}
+	j, err := evolve.Journal(w.home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := evolve.AgentPlan(context.Background(), w.home, w.agent, []watch.Finding{{Kind: "ram-budget-high"}}, st, nil, j); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.ReplaceAll(w.agent.prompt, `\\`, `\`); strings.Contains(got, w.home) || !strings.Contains(got, "policy.json.bak") {
+		t.Errorf("the prompt holds a private path, or not the failure: %s", got)
 	}
 }

@@ -1209,6 +1209,15 @@ func TestAFailedAgentDoesNotReplaceItsEarlierAdvice(t *testing.T) {
 	if got, err := Load(home, "app"); err != nil || len(got.Software) == 0 || got.Software[0].Title != "PAID-FOR" || hasNote(got.Notes, "SIGNED-OUT") {
 		t.Errorf("stored: %+v %v", got, err)
 	}
+	off := agentOn()
+	off.Agent.Enabled = false
+	a, err := Build(context.Background(), home, off, nil, tg, Options{UseAgent: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, err = Store(home, a); err != nil || len(a.Software) == 0 || a.Software[0].Title != "PAID-FOR" || !hasNote(a.Notes, "switched off") {
+		t.Errorf("switched off: %+v %v", a, err)
+	}
 	// Asked for by name, the rules do replace it.
 	if a := build(nil, Options{}); a.By != "rules" {
 		t.Errorf("%+v", a)
@@ -1228,9 +1237,18 @@ func TestTheModelIsToldTheSituation(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer l.Release()
+	if err := control.Save(home, agentOn()); err != nil {
+		t.Fatal(err)
+	}
+	if err := control.SetThrottle(home, control.Throttle{JobsPct: 50, Until: time.Now().Add(time.Hour), Why: "WHY password=hunter2hunter2"}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	f := &fakeAgent{answer: `{"software":[],"hardware":[]}`}
 	if _, err := Build(context.Background(), home, agentOn(), with(f), tg, Options{UseAgent: true}); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(f.prompt, "WHY") || strings.Contains(f.prompt, "hunter2") {
+		t.Error("the situation is missing its throttle, or was sent unredacted")
 	}
 	for _, want := range []string{`"situation"`, "OTHER-COMMAND", `"held_mb": 1024`, `"free_mb": 3072`, `"not_known"`} {
 		if !strings.Contains(f.prompt, want) {
@@ -1245,7 +1263,7 @@ func TestTheModelIsToldTheSituation(t *testing.T) {
 func TestNamesInAddressesGoAndCountsStay(t *testing.T) {
 	for _, a := range [][]string{
 		{"https://TOPLEAK@host/x"}, {"--username=ann:LEAK"}, {"--username", "ann:LEAK"}, {"ADMIN_TOKENS=LEAK"},
-		{"--password=1234567"}, {"API_TOKEN=1234567"}, {"SECRET_TOKENS=1234567"},
+		{"--password=1234567"}, {"API_TOKENS=1234567"}, {"ADMIN_TOKENS=1234567"}, {"--auth-tokens=1234567"}, {"MAX_API_TOKENS=1234567"}, {"https://TOP@LEAK@host/x"}, {"API_TOKEN=1234567"}, {"SECRET_TOKENS=1234567"},
 	} {
 		redactArgs(a)
 		if s := strings.Join(a, " "); strings.Contains(s, "LEAK") || strings.Contains(s, "1234567") {

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"junkmaxxer/internal/share"
+	"junkmaxxer/internal/watch"
 )
 
 // Situation is what an agent needs to know about the machine as it is now, next to the declared
@@ -67,9 +68,12 @@ func Now(home string, now time.Time) Situation {
 	s.collectTune()
 
 	out := Situation{Time: now.UTC(), Service: "not running: the speed and the findings are not being updated"}
-	if s.Service.Alive {
+	switch { // what a service found that no longer looks may be long gone
+	case !s.Switches.Enabled:
+		out.Service = "JunkMaxxer is switched off (jm on): the speed and the findings are not being updated"
+	case s.Service.Alive:
 		out.Service = s.Service.State
-		out.Findings = s.Service.Findings // a stopped service's findings may be long gone
+		out.Findings = s.Service.Findings
 	}
 	if s.Policy != nil {
 		use := RAMUse{BudgetMB: s.Policy.JobRAMMB}
@@ -129,7 +133,10 @@ func round1(x float64) float64 { return float64(int64(x*10+0.5)) / 10 }
 // scrub takes the private folders out of every text: their paths usually hold the user's name.
 func (s *Situation) scrub(home string) {
 	user, _ := os.UserHomeDir()
-	fix := func(p *string) { *p = ScrubPath(ScrubPath(*p, home, "JM_HOME"), user, "HOME") }
+	fix := func(p *string) {
+		// The log folder by itself: Windows may spell it with a shortened user name.
+		*p = ScrubPath(ScrubPath(ScrubPath(*p, watch.LogDir(), "LOGS"), home, "JM_HOME"), user, "HOME")
+	}
 	fix(&s.Service)
 	fix(&s.Throttle)
 	for i := range s.Findings {

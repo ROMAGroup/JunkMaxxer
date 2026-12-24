@@ -73,7 +73,7 @@ request is one model call, counted against `max_calls_per_day` (`jm agent set -m
 background service never asks for advice: it is only produced when someone runs the command. The
 service's own calls come from the same limit, and it leaves half of them for commands you run.
 
-If the agent cannot be used (no calls left, signed out), advice it wrote earlier is kept and shown
+If the agent cannot be used (switched off, no calls left, signed out), advice it wrote earlier is kept and shown
 with the reason. Without any, the built-in rules answer. `-rules` always replaces what is stored.
 An agent that explores gets at least ten minutes, because it takes many turns; anything else gets
 `jm agent set -timeout SEC`.

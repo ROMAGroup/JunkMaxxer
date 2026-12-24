@@ -164,7 +164,7 @@ func operatorTaskTools() []tool {
 	return []tool{
 		{
 			Name:        "jm_advise_ask",
-			Description: "Operator only. Have JunkMaxxer's configured agent write advice for a lab target from its measurements and a survey of its code, and store it (one call from the agent's daily limit; if the agent is off, the built-in rules; if it fails, its earlier advice, or the rules when there is none). Returns the advice. jm_advise reads it back without a model call.",
+			Description: "Operator only. Have JunkMaxxer's configured agent write advice for a lab target from its measurements and a survey of its code, and store it (one call from the agent's daily limit; if the agent is off or fails, its earlier advice, or the built-in rules when there is none). Returns the advice. jm_advise reads it back without a model call.",
 			InputSchema: schema(map[string]any{
 				"name":    prop("string", "target name"),
 				"include": map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "files in the target's folder to show the agent, relative paths"},

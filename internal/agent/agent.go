@@ -171,7 +171,7 @@ func place(argv []string, prompt string) (out []string, stdin string, err error)
 		return out, prompt, nil
 	}
 	if len(prompt) > maxArgPrompt {
-		return nil, "", fmt.Errorf("the prompt is %d characters, too long to pass to %s as an argument; use a command that reads the prompt from stdin (no {prompt} in it)", len(prompt), argv[0])
+		return nil, "", fmt.Errorf("%w: the prompt is %d characters, too long to pass to %s as an argument; use a command that reads the prompt from stdin (no {prompt} in it)", errNotSent, len(prompt), argv[0])
 	}
 	return out, "", nil
 }
@@ -222,7 +222,7 @@ func (c *cli) run(ctx context.Context, argv []string, dir string, timeout time.D
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	if ext := strings.ToLower(filepath.Ext(cmd.Path)); stdin == "" && (ext == ".cmd" || ext == ".bat") {
-		return "", fmt.Errorf("%s is a batch file, and cmd.exe would read the prompt's text as commands: use a command that reads the prompt from stdin (no {prompt} in it)", c.argv[0])
+		return "", fmt.Errorf("%w: %s is a batch file, and cmd.exe would read the prompt's text as commands: use a command that reads the prompt from stdin (no {prompt} in it)", errNotSent, c.argv[0])
 	}
 	cmd.Dir = dir
 	cmd.Env = scrubbed(os.Environ())
@@ -232,7 +232,7 @@ func (c *cli) run(ctx context.Context, argv []string, dir string, timeout time.D
 	cmd.WaitDelay = 5 * time.Second
 	err = cmd.Run()
 	if ctx.Err() != nil {
-		return "", fmt.Errorf("%s did not answer within %s (jm agent set -timeout SEC allows more)", argv[0], timeout)
+		return "", fmt.Errorf("%s did not answer within %s (jm agent set -timeout SEC allows up to 900)", argv[0], timeout)
 	}
 	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
 		// A CLI that prints an envelope says in it what went wrong: a limit reached, not signed in.
@@ -243,6 +243,9 @@ func (c *cli) run(ctx context.Context, argv []string, dir string, timeout time.D
 	}
 	return unwrapCLI(stdout.Bytes())
 }
+
+// errNotSent marks a prompt that never left: nothing was asked, so nothing counts against the limit.
+var errNotSent = errors.New("not sent")
 
 var errReported = errors.New("the agent command reported an error")
 
@@ -566,6 +569,9 @@ func Ask(ctx context.Context, home string, a control.Agent, c Client, purpose, s
 		return "", fmt.Errorf("%w (%d of %d; jm agent set -max-calls N allows more)", ErrBudget, used, a.MaxCallsPerDay)
 	}
 	text, askErr := c.Ask(ctx, system, prompt)
+	if errors.Is(askErr, errNotSent) {
+		return "", askErr
+	}
 	rec := Call{Time: now.UTC(), Provider: a.Provider, Purpose: purpose, OK: askErr == nil, Ms: time.Since(now).Milliseconds()}
 	if askErr != nil {
 		rec.Error = askErr.Error()

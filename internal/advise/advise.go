@@ -108,8 +108,9 @@ type Advice struct {
 	Hardware []Item    `json:"hardware"`
 	Next     []string  `json:"next,omitempty"`
 	Notes    []string  `json:"notes,omitempty"`
-	// AgentFailed says a model was asked for and could not be used, so this is built-in advice only.
-	AgentFailed bool `json:"agent_failed,omitempty"`
+	// NoAgent says a model was wanted and could not be used (switched off, no calls left, an
+	// error), so this is built-in advice only.
+	NoAgent bool `json:"no_agent,omitempty"`
 }
 
 // Machine is what is known about the computer. Nothing in it is guessed: the counts come from the
@@ -351,12 +352,12 @@ func Save(home string, a Advice) error {
 
 // Store saves new advice and returns what the reader should be shown. Advice that a model wrote
 // was paid for: it is not replaced by built-in advice only because the model could not be used
-// this time (no calls left, signed out). That earlier advice is returned instead, and says so.
+// this time (switched off, no calls left, signed out). That earlier advice is returned instead, and says so.
 func Store(home string, a Advice) (Advice, error) {
-	if a.AgentFailed {
+	if a.NoAgent {
 		if old, err := Load(home, a.Target); err == nil && byModel(old) {
 			for _, n := range a.Notes {
-				if strings.HasPrefix(n, agentNotUsed) {
+				if strings.HasPrefix(n, agentNotUsed) || strings.HasPrefix(n, agentOff) {
 					old.Notes = append(old.Notes, n)
 				}
 			}
@@ -370,7 +371,10 @@ func Store(home string, a Advice) (Advice, error) {
 	return a, Save(home, a)
 }
 
-const agentNotUsed = "agent not used, "
+const (
+	agentNotUsed = "agent not used, "
+	agentOff     = "Built-in advice only: the agent is switched off. "
+)
 
 func byModel(a Advice) bool { return a.By != "" && a.By != "rules" }
 
@@ -843,13 +847,14 @@ func build(ctx context.Context, home string, ctl control.Control, newAgent func(
 	switch {
 	case !opt.UseAgent:
 	case !ctl.AgentMayRun():
-		a.Notes = append(a.Notes, "Built-in advice only: the agent is switched off. With it on (jm agent on; jm agent set picks an API key, a signed-in subscription CLI, another agent harness or an HTTP endpoint) a model that has seen this program's files writes advice specific to its code.")
+		a.NoAgent = true
+		a.Notes = append(a.Notes, agentOff+"With it on (jm agent on; jm agent set picks an API key, a signed-in subscription CLI, another agent harness or an HTTP endpoint) a model that has seen this program's files writes advice specific to its code.")
 	default:
 		as, ah, notes, err := ask(ctx, home, ctl, newAgent, t, c, append(slices.Clone(software), hardware...), opt.Explore)
 		a.Notes = append(a.Notes, notes...)
 		if err != nil {
 			a.Notes = append(a.Notes, agentNotUsed+"built-in advice only: "+clip(err.Error(), 300))
-			a.AgentFailed = true
+			a.NoAgent = true
 		} else {
 			software, hardware = merge(as, software), merge(ah, hardware)
 			a.By = "agent (" + agentName(ctl.Agent) + ") + rules"

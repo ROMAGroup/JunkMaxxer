@@ -325,7 +325,12 @@ func AgentPlan(ctx context.Context, home string, c agent.Client, findings []watc
 	if err != nil {
 		return nil, nil, err
 	}
-	text, err := agent.AskInBackground(ctx, home, st.Control.Agent, c, "evolve", agentSystem, string(payload))
+	// An earlier correction that failed quotes the system's error, which names files.
+	text := store.ScrubPath(string(payload), home, "JM_HOME")
+	if user, uerr := os.UserHomeDir(); uerr == nil {
+		text = store.ScrubPath(text, user, "HOME")
+	}
+	text, err = agent.AskInBackground(ctx, home, st.Control.Agent, c, "evolve", agentSystem, text)
 	if err != nil {
 		return nil, nil, err
 	}

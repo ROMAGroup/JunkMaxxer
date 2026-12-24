@@ -324,9 +324,11 @@ var (
 	// The same, spread over lines: "author": {...}, authors = [...], and a YAML list.
 	rePeople = regexp.MustCompile(`(?im)(["']?\b(?:authors?|maintainers?|contributors?)["']?\s*[:=]\s*)(\{[^{}]*(?:\}|\z)|\[[^\[\]]*(?:\]|\z)|(?:\s*^[ \t]*- .*$)+)`)
 	// A user name alone in an address is often a token.
-	reURLName = regexp.MustCompile(`(://)([^/\s:@"'<>]+)@`)
-	// "tokens" with a plain number is a count, whatever else is in the name.
+	reURLName = regexp.MustCompile(`(://)([^/\s:"'<>]+)@`)
+	// "tokens" with a plain number is a count, if a word of the name counts and none grants access.
 	reTokensName = regexp.MustCompile(`(?i)tokens`)
+	reCounts     = regexp.MustCompile(`(?:^|[^A-Za-z])(?i:max|num|total|limit|batch|chunk)`)
+	reGrants     = regexp.MustCompile(`(?i)api|auth|admin|access|user|bot|session|login`)
 	reCount      = regexp.MustCompile(`^\d{1,7}$`)
 
 	reEmail = regexp.MustCompile(`[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+`)
@@ -340,7 +342,7 @@ func isSecretName(name string) bool {
 
 // isCount reports whether a setting is a number of tokens: maxTokensPerBatch=4096.
 func isCount(name, value string) bool {
-	return reCount.MatchString(value) && !reSecretName.MatchString(reTokensName.ReplaceAllString(name, ""))
+	return reCount.MatchString(value) && reCounts.MatchString(name) && !reGrants.MatchString(name) && !reSecretName.MatchString(reTokensName.ReplaceAllString(name, ""))
 }
 
 // hideValues replaces group 2 of every match whose group 1 names a secret.

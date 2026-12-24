@@ -172,3 +172,11 @@ func TestAdviseSendsExcerptsOnlyWhenAsked(t *testing.T) {
 		t.Errorf("no excerpts with full: %s", text)
 	}
 }
+
+func TestContextOverMCPHoldsTheSituation(t *testing.T) {
+	home, _ := adviseHome(t)
+	text, failed := callText(t, RoleAgent, "jm_context", `{}`)
+	if failed || !strings.Contains(text, `"situation"`) || !strings.Contains(text, "does not read either") || strings.Contains(text, home) {
+		t.Errorf("failed=%v %s", failed, text)
+	}
+}
