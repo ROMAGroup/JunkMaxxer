@@ -19,7 +19,7 @@ import (
 func TestSituationOnAnEmptyHomeSaysWhatIsNotKnown(t *testing.T) {
 	home := t.TempDir()
 	s := Now(home, time.Now())
-	if s.RAM != nil || s.Speed != nil || s.Throttle != "" || len(s.Findings) != 0 || !strings.Contains(s.Service, "not running") {
+	if s.RAM != nil || s.Speed != nil || s.Throttle != "" || len(s.Findings) != 0 || !strings.Contains(s.Service, "switched off") {
 		t.Errorf("%+v", s)
 	}
 	if got := strings.Join(s.Unknown, " "); !strings.Contains(got, "available") || !strings.Contains(got, "policy.json") || !strings.Contains(got, "hwtest") {
