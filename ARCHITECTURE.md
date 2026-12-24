@@ -339,8 +339,8 @@ Limit: it coordinates agents on one machine. Agent names are cooperative, not au
 
 JunkMaxxer explicitly provides context to the working agent so the agent understands the system it is on and how to work within it:
 
-- `jm context` / MCP `jm_context` returns: what JunkMaxxer is, its root-cause method, declared policy/device characteristics, optimization guidance for *this* device, and optimization guidance for *crappy/low-spec* devices in general.
-- Device characteristics are operator-declared in `policy.json` (`device`: OS/arch/cores/RAM/storage kind/network/notes). JunkMaxxer does not probe hardware/OS; it reports declared facts and derives safe guidance/budgets from them.
+- `jm context` / MCP `jm_context` returns: what JunkMaxxer is, its root-cause method, declared policy/device characteristics, the situation now (`internal/report/situation.go`: shared RAM and its holders, throttle, speed against the usual, open findings, measured limits, and what is not known), optimization guidance for *this* device, and optimization guidance for *crappy/low-spec* devices in general.
+- Device characteristics are operator-declared in `policy.json` (`device`: OS/arch/cores/RAM/storage kind/network/notes). JunkMaxxer does not read them from the OS; it reports declared facts and derives safe guidance/budgets from them. Speeds are its own measurements.
 - `jm plan` reports feasibility, blockers/advice, and data-movement cost (`jm_copy_bytes`, split notes) so the agent can pick the least-wasteful path.
 
 ## MCP integration

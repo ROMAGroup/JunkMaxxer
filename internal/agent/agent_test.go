@@ -300,3 +300,44 @@ func TestAnEchoedAPIKeyIsNotInTheError(t *testing.T) {
 		t.Errorf("%v", err)
 	}
 }
+
+func TestTheEnvelopeSaysWhyACommandFailed(t *testing.T) {
+	c := &cli{argv: []string{os.Args[0], "-test.run=^TestFailingAgentProcess$", "failing-agent"}, timeout: time.Minute}
+	_, err := c.Ask(context.Background(), "", "x")
+	if err == nil || !strings.Contains(err.Error(), "LIMIT-REACHED") || strings.Contains(err.Error(), "is_error") {
+		t.Errorf("%v", err)
+	}
+}
+
+// TestFailingAgentProcess is not a test: it is the command the test above runs.
+func TestFailingAgentProcess(t *testing.T) {
+	if os.Args[len(os.Args)-1] != "failing-agent" {
+		return
+	}
+	os.Stdout.WriteString(`{"type":"result","is_error":true,"result":"LIMIT-REACHED"}`)
+	os.Exit(1)
+}
+
+func TestTheServiceIsRefusedFirst(t *testing.T) {
+	home, cfg := t.TempDir(), control.Default().Agent
+	for limit, want := range map[int64]int{0: 0, 1: 1, 2: 1, 3: 2, 4: 2} {
+		cfg.MaxCallsPerDay = limit
+		home = t.TempDir()
+		made := 0
+		for range 6 {
+			if _, err := AskInBackground(context.Background(), home, cfg, okClient{}, "evolve", "", ""); err == nil {
+				made++
+			} else if !errors.Is(err, ErrBudget) {
+				t.Fatal(err)
+			}
+		}
+		if made != want {
+			t.Errorf("limit %d: the service made %d calls, want %d", limit, made, want)
+		}
+	}
+}
+
+type okClient struct{}
+
+func (okClient) Ask(context.Context, string, string) (string, error) { return "ok", nil }
+func (okClient) Describe() string                                    { return "ok" }

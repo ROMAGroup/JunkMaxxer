@@ -281,7 +281,7 @@ func Cycle(ctx context.Context, home string, ctl control.Control, d Deps, deep b
 		c, err := d.NewAgent(ctl.Agent)
 		if err == nil {
 			var got []evolve.Proposal
-			got, rep.Dropped, err = evolve.AgentPlan(ctx, home, c, fresh, st, hist)
+			got, rep.Dropped, err = evolve.AgentPlan(ctx, home, c, fresh, st, hist, journal)
 			if err == nil {
 				// The agent refines; the rules are the floor. A finding the agent left out (or
 				// answered with something that failed validation) gets the built-in treatment,

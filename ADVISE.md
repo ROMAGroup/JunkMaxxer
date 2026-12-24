@@ -64,17 +64,28 @@ for `.cmd` and `.bat` programs, because cmd.exe would run parts of the text. Cho
 
 Only the Claude Code preset has been run by this project, with its tools off. The other presets
 run with whatever tools that program allows itself, so they may read files outside the empty
-folder they start in. Whether `-explore` keeps Claude Code from following a `CLAUDE.md` in the
-program's own folder is not tested: use it on code you trust.
+folder they start in. In one real `-explore` run (2026-12-24), Claude Code did not follow a `CLAUDE.md`
+in the program's folder that told it to answer something else. One run is no proof: use `-explore`
+on code you trust.
 
 An API key is read from the named environment variable and never written to disk. Each advice
 request is one model call, counted against `max_calls_per_day` (`jm agent set -max-calls N`). The
-background service never asks for advice: it is only produced when someone runs the command.
+background service never asks for advice: it is only produced when someone runs the command. The
+service's own calls come from the same limit, and it leaves half of them for commands you run.
+
+If the agent cannot be used (no calls left, signed out), advice it wrote earlier is kept and shown
+with the reason. Without any, the built-in rules answer. `-rules` always replaces what is stored.
+An agent that explores gets at least ten minutes, because it takes many turns; anything else gets
+`jm agent set -timeout SEC`.
 
 What the agent is given (`jm advise NAME -context` shows it exactly): the directive, the method,
-the machine's numbers, the target, its profile and measured inefficiencies, every past experiment
+the machine's numbers, its situation now, the target, its profile and measured inefficiencies, every past experiment
 with its verdict, a survey of the program's files (counts, languages, build files, largest files,
 the text of build files), and the settings the lab will run.
+
+The situation is who holds the shared RAM, any job throttle, the machine's speed against its usual,
+what the service has found, what the hardware test and `jm tune` measured, and what is not known.
+`jm context` and `jm_context` show the same.
 
 **What it has seen matters.** By default the agent sees file names and build files, not source. It
 is told not to describe code it has not read, and the advice carries a note saying its software

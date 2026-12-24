@@ -18,6 +18,7 @@ import (
 	"junkmaxxer/internal/mcp"
 	"junkmaxxer/internal/planner"
 	"junkmaxxer/internal/policy"
+	"junkmaxxer/internal/report"
 	"junkmaxxer/internal/sizeguard"
 	"junkmaxxer/internal/store"
 )
@@ -380,6 +381,38 @@ func cmdMCP(args []string) error {
 	return mcp.Serve(os.Stdin, os.Stdout, role)
 }
 
+func printSituation(s report.Situation) {
+	fmt.Println("Right now:")
+	fmt.Println("  background service: " + s.Service)
+	if u := s.RAM; u != nil {
+		fmt.Printf("  shared RAM: %d of %d MB held by commands run through jm\n", u.HeldMB, u.BudgetMB)
+		for _, c := range u.Commands {
+			state := fmt.Sprintf("holds %d MB, %d job(s)", c.MB, c.Jobs)
+			if c.Waiting {
+				state = "waits for RAM"
+			}
+			fmt.Printf("    - %s: %s, for %d s\n", c.What, state, c.Seconds)
+		}
+	}
+	if s.Throttle != "" {
+		fmt.Println("  " + s.Throttle)
+	}
+	if v := s.Speed; v != nil {
+		fmt.Printf("  speed %d min ago: hashing %.0f MB/s (usually %.0f), synced write %.1f ms (usually %.1f)\n", v.AgeMin, v.HashMBs, v.UsualMBs, v.SyncMs, v.UsualSyncMs)
+	}
+	for _, f := range s.Findings {
+		fmt.Printf("  finding [%s] %s: %s\n", f.Severity, f.Kind, f.Summary)
+	}
+	for _, list := range [][]string{s.Measured, s.Tuned} {
+		for _, m := range list {
+			fmt.Println("  measured: " + m)
+		}
+	}
+	for _, u := range s.Unknown {
+		fmt.Println("  not known: " + u)
+	}
+}
+
 func printContext(r brief.Report) {
 	printDirective()
 	fmt.Println()
@@ -398,6 +431,8 @@ func printContext(r brief.Report) {
 	}
 	fmt.Println()
 	fmt.Printf("Runtime: go=%s cpus=%d gomaxprocs=%d\n", r.Runtime.Go, r.Runtime.CPUs, r.Runtime.MaxProcs)
+	fmt.Println()
+	printSituation(r.Now)
 	fmt.Println()
 	fmt.Println("Policy / device:")
 	fmt.Printf("  policy: %s (found=%v)\n", r.Policy.Path, r.Policy.Found)

@@ -84,8 +84,9 @@ Roll back by hand: `jm off` (throttles stop applying), `jm evolve auto off`, or 
 
 ## The agent
 
-With the agent on, a model sees the findings, the policy, the last samples and the list of allowed
-actions, and answers with proposals as JSON. It has no tools and its answer is only data: unknown
+With the agent on, a model sees the findings, what was proposed for them before and how that ended,
+the budgets, any job throttle, the last samples and the list of allowed actions (not the device's
+name, the machine's purpose or the protected paths), and answers with proposals as JSON. It has no tools and its answer is only data: unknown
 actions, out-of-range numbers and findings that were not in the input are discarded, and what
 survives goes through the same bounds, canary and journal as a built-in rule. A finding the agent
 leaves out gets the built-in treatment. If the model cannot be reached the rules are used.
@@ -117,8 +118,9 @@ The same agent writes program advice when asked (`jm advise`, see `ADVISE.md`). 
 asks for advice by itself; each request is one call against the same daily limit.
 
 Cost control: the service calls a model only when a *new* finding appears (each finding has a 6 hour
-cooldown), and at most `max_calls_per_day` times in any 24 hours (default 4, maximum 48; failed
-calls count).
+cooldown). At most `max_calls_per_day` calls are made in any 24 hours (default 4, maximum 48; failed
+calls count), and the service stops at half of them (rounded up), so that commands you run still
+have some.
 
 ## Limits
 

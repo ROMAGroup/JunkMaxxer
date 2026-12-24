@@ -181,7 +181,8 @@ func handle(req request, tools []tool) response {
 func instructions() string {
 	return "DIRECTIVE (set in stone, sha256 " + directive.Hash() + "): " + directive.Text +
 		" Rules: " + strings.Join(directive.Rules, " ") +
-		" Call jm_context before planning work, and jm_env before running builds or tests."
+		" Call jm_context before planning work (it says what else is running on this machine now), jm_env before running builds or tests," +
+		" jm_advise before making a program faster, and jm_report with its cursor to see what changed since."
 }
 
 func toolResult(text string, isError bool) map[string]any {

@@ -56,7 +56,7 @@ func toolsFor(role Role) []tool {
 		},
 		{
 			Name:        "jm_context",
-			Description: "Full JunkMaxxer context for the agent: what JM is, this machine's declared policy/device characteristics, root-cause optimization method, and how to optimize for this device and for crappy low-spec devices. Call this before planning work.",
+			Description: "Full JunkMaxxer context for the agent: what JM is, the situation now (who holds the shared RAM, any job throttle, speed against this machine's usual, open findings, what was measured, what is not known), this machine's declared policy/device characteristics, root-cause optimization method, and how to optimize for this device and for crappy low-spec devices. Call this before planning work.",
 			InputSchema: schema(map[string]any{
 				"per_job_mb": prop("integer", "RAM each job needs, in MB (default 1536)"),
 			}),
