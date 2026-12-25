@@ -130,6 +130,24 @@ func TestSwitchTakesEffectWithoutRestart(t *testing.T) {
 	}
 }
 
+func TestOldFindingsDoNotOutliveTheSwitch(t *testing.T) {
+	w := newWorld(t) // without a policy there is a finding
+	w.set(func(c *control.Control) { c.Enabled = true })
+	found := func() int { s, _ := ReadStatus(w.home); return len(s.Findings) }
+	w.onTick[2] = func() {
+		if found() == 0 {
+			t.Error("control: nothing was found")
+		}
+		w.set(func(c *control.Control) { c.Enabled = false })
+	}
+	w.onTick[4] = func() {
+		if n := found(); n != 0 {
+			t.Errorf("%d findings stay open while nothing looks", n)
+		}
+	}
+	w.run(5)
+}
+
 func TestAgentIsNeverCalledWhileJunkMaxxerIsOff(t *testing.T) {
 	w := newWorld(t)
 	w.set(func(c *control.Control) { c.Agent.Enabled = true }) // agent on, master off

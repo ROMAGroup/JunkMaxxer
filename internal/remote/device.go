@@ -596,7 +596,7 @@ func fitting(n int, at func(int) any) int {
 // guarded refuses a file in a folder that the device's policy protects. Windows has more than one
 // name for a folder. The folders above the file are compared by identity too, and names of shares
 // and devices are refused: a share can begin inside a protected folder, which then is not above it.
-// A drive letter made with subst can as well, and is not noticed.
+// So can a drive letter that stands for a folder or a share.
 func (d *Device) guarded(name string) error {
 	pol, err := policy.Load(d.Home)
 	if errors.Is(err, policy.ErrMissing) || err == nil && len(pol.Protect) == 0 {
@@ -608,6 +608,13 @@ func (d *Device) guarded(name string) error {
 	if strings.HasPrefix(name, `\\`) {
 		return errors.New("this device protects folders, and with the name of a share or a device it cannot be told whether the file is in one; give its ordinary path")
 	}
+	if name, err = store.Resolve(name); err != nil { // a link may lead to another drive
+		return err
+	}
+	if strings.HasPrefix(name, `\\`) {
+		return errors.New("this device protects folders, and this path leads to a share or a device, so it cannot be told whether the file is in one")
+	}
+	vol, asked := filepath.VolumeName(name), false
 	for _, keep := range pol.Protect {
 		if _, err := store.Resolve(keep); err != nil {
 			return fmt.Errorf("which folders are protected here is unknown, so nothing was written: %w", err)
@@ -620,6 +627,12 @@ func (d *Device) guarded(name string) error {
 		if err != nil {
 			continue // not there: nothing in it to protect
 		}
+		if !asked && !strings.EqualFold(vol, filepath.VolumeName(keep)) {
+			if err := realDrive(vol); err != nil {
+				return err
+			}
+			asked = true
+		}
 		for at := name; ; at = filepath.Dir(at) {
 			if st, err := os.Stat(at); err == nil && os.SameFile(k, st) {
 				return no
@@ -630,6 +643,49 @@ func (d *Device) guarded(name string) error {
 		}
 	}
 	return nil
+}
+
+// systemTool runs one of Windows' own programs, not what is first on PATH. A variable for the tests.
+var systemTool = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", name), args...).Output()
+}
+
+// realDrive returns an error for a drive letter that stands for a folder (subst) or a share (net
+// use), and when that cannot be told. The system's own tools know; what they answer is read without
+// its words, which are translated. It is a variable for the tests.
+var realDrive = func(vol string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	unsure := func(err error) error {
+		return fmt.Errorf("this device protects folders, and it cannot be told whether %s is a drive of its own, so nothing was written: %w", vol, err)
+	}
+	list, err := systemTool(ctx, "subst.exe")
+	if err != nil {
+		return unsure(err)
+	}
+	no := fmt.Errorf("this device protects folders, and %s stands for a folder or a share, so it cannot be told whether the file is in one; give its ordinary path", vol)
+	if isSubst(string(list), vol) {
+		return no
+	}
+	_, err = systemTool(ctx, "net.exe", "use", vol) // fails for a letter that is not a share
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return no
+	case ctx.Err() != nil || !errors.As(err, &exit):
+		return unsure(err)
+	}
+	return nil
+}
+
+// isSubst looks for a drive in the list that subst prints: `X:\: => C:\folder`.
+func isSubst(list, vol string) bool {
+	for _, l := range strings.Split(list, "\n") {
+		if at, _, ok := strings.Cut(l, "=>"); ok && strings.HasPrefix(strings.ToUpper(strings.TrimSpace(at)), strings.ToUpper(vol)) {
+			return true
+		}
+	}
+	return false
 }
 
 // now looks at the file that would be replaced.

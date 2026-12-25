@@ -7,6 +7,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"time"
 )
 
 // The first binary for a Windows device whose processor is not known yet. Bootstrap is right for
@@ -63,7 +64,13 @@ func (h *Host) pages() http.Handler {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		fmt.Fprint(w, strings.ReplaceAll(page, "@ADDR@", localAddr(r)))
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength != 0 {
+			// Nothing here takes a body, and the server would wait for one that was announced.
+			_ = http.NewResponseController(w).SetReadDeadline(time.Now())
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 // scripted tells whether p is a platform that unameSh can come up with.

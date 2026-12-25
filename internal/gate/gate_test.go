@@ -812,3 +812,29 @@ func TestCopyProofsLeavesOutTheBuildFolderAndLinks(t *testing.T) {
 		t.Error("the scratch copy must be outside the repository")
 	}
 }
+
+// Proofs without Lean, and with a prover that fails: neither may read as proved, and the Go half is
+// judged all the same. The go command stands in for the failing prover (there is nothing to build).
+func TestProofs(t *testing.T) {
+	_, root := fixture(t)
+	write(t, root, "proofs/lakefile.toml", "name = \"x\"\n")
+	write(t, root, "internal/rules/rules.go", "package rules\n\nfunc Two() int { return 2 }\n")
+	write(t, root, "internal/rules/rules_test.go", "package rules\n\nimport \"testing\"\n\nfunc TestTwo(t *testing.T) {\n\tif Two() != 2 {\n\t\tt.Fatal(\"wrong\")\n\t}\n}\n")
+	expect := func(look func(string) (string, error), want map[string]string) {
+		t.Helper()
+		got := map[string]string{}
+		for _, c := range Proofs(context.Background(), root, look) {
+			got[c.Name] = c.Status
+		}
+		for name, status := range want {
+			if got[name] != status {
+				t.Errorf("%s: %q, want %q", name, got[name], status)
+			}
+		}
+	}
+	expect(noLean, map[string]string{"proof-scan": Pass, "agreement": Pass, "lean build": Unchecked, "proof audit": Unchecked, "vectors": Unchecked})
+	write(t, root, "internal/rules/rules.go", "package rules\n\nfunc Two() int { return 3 }\n")
+	write(t, root, "proofs/Main.lean", "theorem two : 1 + 1 = 3 := sorry\n")
+	broken := func(string) (string, error) { return exec.LookPath("go") }
+	expect(broken, map[string]string{"proof-scan": Fail, "agreement": Fail, "lean build": Fail, "proof audit": Unchecked, "vectors": Unchecked})
+}

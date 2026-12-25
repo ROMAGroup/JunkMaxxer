@@ -2,6 +2,7 @@ package deploy
 
 import (
 	"bufio"
+	"bytes"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/binary"
@@ -127,6 +128,7 @@ type Host struct {
 	downs  chan struct{} // one for each page or download that is open
 	web    *http.Server
 	webL   *handoff
+	stall  time.Duration // how long a download waits for a reader that has stopped
 }
 
 // Start prepares the pairing secret, the certificate and the web page.
@@ -140,8 +142,9 @@ func (h *Host) Start() error {
 	}
 	h.crowd, h.downs = link.NewCrowd(16), make(chan struct{}, maxDownloads)
 	h.webL = &handoff{c: make(chan net.Conn), closed: make(chan struct{})}
-	h.web = &http.Server{Handler: h.pages(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 10 * time.Second,
-		ErrorLog: log.New(io.Discard, "", 0)}
+	h.stall = link.Quiet
+	h.web = &http.Server{Handler: h.pages(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(io.Discard, "", 0)}
+	h.web.SetKeepAlivesEnabled(false) // an idle connection would hold the place of a download
 	go func() { _ = h.web.Serve(h.webL) }()
 	return nil
 }
@@ -167,16 +170,22 @@ func (h *Host) Serve(l net.Listener) {
 
 func (h *Host) greet(c net.Conn, known func()) {
 	_ = c.SetReadDeadline(time.Now().Add(15 * time.Second))
-	p := &peeked{Conn: c, r: bufio.NewReader(c)}
+	p := &peeked{Conn: c, r: bufio.NewReaderSize(c, maxRequest), stall: h.stall}
 	first, err := p.r.Peek(1)
 	if err != nil {
 		known()
 		c.Close()
 		return
 	}
-	_ = c.SetReadDeadline(time.Time{})
 	if first[0] != 0x16 { // not a TLS handshake
+		// It stays a stranger, and takes no download's place, until it has asked for something.
+		asked := p.asked()
 		known()
+		if !asked {
+			c.Close()
+			return
+		}
+		_ = c.SetReadDeadline(time.Time{})
 		// A download that runs is not cut off for a newcomer. One whose reader has stopped ends
 		// by itself (see Write).
 		select {
@@ -188,6 +197,7 @@ func (h *Host) greet(c net.Conn, known func()) {
 		}
 		return
 	}
+	_ = c.SetReadDeadline(time.Time{})
 	lc, id, err := link.Accept(p, h.cert, h.key)
 	known()
 	if err != nil {
@@ -474,6 +484,24 @@ type peeked struct {
 	r      *bufio.Reader
 	closed func() // set for a download: told once when it ends
 	once   sync.Once
+	stall  time.Duration
+}
+
+// maxRequest is room for the few header lines that a browser, curl or PowerShell sends.
+const maxRequest = 16 << 10
+
+// asked waits until a whole request has arrived and leaves it unread. A longer one is refused.
+func (p *peeked) asked() bool {
+	for n := 1; ; {
+		if _, err := p.r.Peek(n); err != nil {
+			return false
+		}
+		b, _ := p.r.Peek(p.r.Buffered())
+		if bytes.Contains(b, []byte("\r\n\r\n")) || bytes.Contains(b, []byte("\n\n")) {
+			return true
+		}
+		n = len(b) + 1
+	}
 }
 
 // maxDownloads is how many pages and downloads may be open at once.
@@ -482,7 +510,7 @@ const maxDownloads = 16
 // Write gives up on a reader that has stopped reading.
 func (p *peeked) Write(b []byte) (int, error) {
 	if p.closed != nil {
-		_ = p.Conn.SetWriteDeadline(time.Now().Add(link.Quiet))
+		_ = p.Conn.SetWriteDeadline(time.Now().Add(p.stall))
 	}
 	return p.Conn.Write(b)
 }
