@@ -85,7 +85,7 @@ that execute judged code like this (the exact command for a repository in
 
 ```
 docker run --rm --pull=never --name jm-3f9c2a6d1b0e --network none --memory 4096m --memory-swap 4096m
-  -v /home/me/repo:/jm/m0:ro -w /jm/m0 golang:1.24 go test -count=1 -json ./...
+  -v /home/me/repo:/jm/m0:ro -w /jm/m0 golang:1.24 go test -count=1 -timeout=25m0s -json ./...
 ```
 
 What that enforces, each line of it proved by a test:
@@ -113,7 +113,7 @@ What that enforces, each line of it proved by a test:
 | Step | Runs | Sees |
 |---|---|---|
 | seal, proof-source scan, tree hash, vector comparison | in the judge's process, as before | the repository |
-| `go vet ./...`, `go test -count=1 -json ./...` | in the container | the repository, read-only |
+| `go vet ./...`, `go test -count=1 -timeout=25m0s -json ./...` | in the container | the repository, read-only |
 | `lake build`, `lake env lean Audit.lean`, `lake exe vectors` | in the container | a scratch copy of `proofs/` (without `.lake`), read-write |
 
 - **Go caches.** The repository is read-only and nothing else is mounted, so Go's build cache is

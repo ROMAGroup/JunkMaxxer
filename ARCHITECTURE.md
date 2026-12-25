@@ -403,7 +403,7 @@ Known gaps, stated in `JUDGE.md`: container mode has run only in CI, never on th
 
 ## The check gate (`jm check`)
 
-`internal/gate` runs four things at once: a proof-source scan, `go vet`, `go test -count=1 -json`, and the Lean pipeline (`lake build`, `lake env lean Audit.lean`, `lake exe vectors`). Before them it compares the repository's checking material with the operator's seal.
+`internal/gate` runs four things at once: a proof-source scan, `go vet`, `go test -count=1 -json` (up to 25 minutes for a package: Go's own 10 are too few for a busy low-spec machine), and the Lean pipeline (`lake build`, `lake env lean Audit.lean`, `lake exe vectors`). Before them it compares the repository's checking material with the operator's seal.
 
 | Cheat | What catches it | Limit |
 |---|---|---|

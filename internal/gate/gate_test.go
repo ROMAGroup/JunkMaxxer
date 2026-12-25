@@ -764,7 +764,7 @@ func TestContainerModeRunsTheChecksThroughTheEngine(t *testing.T) {
 			t.Errorf("the home appears in the engine command: %s", line)
 		}
 		vet = vet || strings.HasSuffix(line, " img go vet ./...")
-		test = test || strings.HasSuffix(line, " img go test -count=1 -json ./...")
+		test = test || strings.HasSuffix(line, " img go test -count=1 -timeout=25m0s -json ./...")
 	}
 	if !vet || !test {
 		t.Fatalf("go vet through the engine: %v, go test through the engine: %v", vet, test)
@@ -837,4 +837,26 @@ func TestProofs(t *testing.T) {
 	write(t, root, "proofs/Main.lean", "theorem two : 1 + 1 = 3 := sorry\n")
 	broken := func(string) (string, error) { return exec.LookPath("go") }
 	expect(broken, map[string]string{"proof-scan": Fail, "agreement": Fail, "lean build": Fail, "proof audit": Unchecked, "vectors": Unchecked})
+}
+
+func TestAPackageThatRunsOutOfTimeSaysSo(t *testing.T) {
+	old := testLimit
+	testLimit = time.Second
+	defer func() { testLimit = old }()
+	home, root := fixture(t)
+	write(t, root, "add_test.go", "package fixture\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestHangs(t *testing.T) {\n\tprint(\"no line end\")\n\ttime.Sleep(time.Hour)\n}\n")
+	c := status(check(t, home, root), "go test")
+	if c.Status != Fail || !strings.Contains(strings.Join(c.Details, "\n"), "package failed: fixture (stopped at the time limit of 1s") {
+		t.Errorf("%s %s %q", c.Status, c.Summary, c.Details)
+	}
+}
+
+// What a test prints doesn't make its failure one of a slow machine.
+func TestATestCannotClaimThatTimeRanOut(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "add_test.go", "package fixture\n\nimport \"testing\"\n\nfunc TestWrong(t *testing.T) {\n\tprintln(\"panic: test timed out after 25m0s\")\n\tt.Fatal(\"wrong\")\n}\n")
+	c := status(check(t, home, root), "go test")
+	if all := strings.Join(c.Details, "\n"); c.Status != Fail || !strings.Contains(all, "package failed: fixture") || strings.Contains(all, "time limit") {
+		t.Errorf("%s %s %q", c.Status, c.Summary, c.Details)
+	}
 }
