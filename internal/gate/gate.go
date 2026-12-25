@@ -721,12 +721,10 @@ func isTest(fn *ast.FuncDecl, prefix, arg string) bool {
 var lostResult = regexp.MustCompile(`^(?:[^ ].*)?\x16--- (PASS|FAIL|SKIP): (\S+) \(`)
 
 // testLimit is how long the tests of one package may take. Go's own 10 minutes are too few for a
-// low-spec machine that is busy, and a healthy run then reads as a failure. It ends before the
-// check's 30 minutes do, because Go names the test that hangs. A variable for the tests.
+// low-spec machine that is busy, and a healthy run then reads as a failure. It is less than the
+// check's 30 minutes, because Go names the test that hangs and a check that is cut off can't. A
+// package that starts late can still meet the 30 minutes first. A variable for the tests.
 var testLimit = 25 * time.Minute
-
-// outOfTime is what the output holds when a package has reached that limit.
-var outOfTime = regexp.MustCompile(`^(?:panic: test timed out after|\*\*\* Test killed)`)
 
 // checkTests runs the Go tests uncached, reads the results from the JSON event stream, and holds
 // them to the tests the files declare. A program that ends itself with status 0 (from an init
@@ -758,6 +756,7 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 	for sc.Scan() {
 		var ev struct {
 			Action, Package, Test, Output string
+			Elapsed                       float64
 		}
 		if json.Unmarshal(sc.Bytes(), &ev) != nil {
 			tail = append(tail, sc.Text()) // build errors are plain text
@@ -765,9 +764,6 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		}
 		if m := lostResult.FindStringSubmatch(ev.Output); m != nil {
 			ev.Action, ev.Test = strings.ToLower(m[1]), m[2]
-		}
-		if ev.Action == "output" && outOfTime.MatchString(ev.Output) {
-			late[ev.Package] = true
 		}
 		if ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip" {
 			ended[ev.Package+" "+ev.Test] = true
@@ -777,6 +773,8 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 			tail = append(tail, strings.TrimRight(ev.Output, "\n"))
 		case ev.Test == "" && (ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip"):
 			pkgs[ev.Package] = ev.Action
+			// By the time and not by what Go prints then: a test can print that too.
+			late[ev.Package] = ev.Elapsed >= testLimit.Seconds()
 		case ev.Test != "" && ev.Action == "pass":
 			passed++
 		case ev.Test != "" && ev.Action == "skip":

@@ -844,9 +844,19 @@ func TestAPackageThatRunsOutOfTimeSaysSo(t *testing.T) {
 	testLimit = time.Second
 	defer func() { testLimit = old }()
 	home, root := fixture(t)
-	write(t, root, "add_test.go", "package fixture\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestHangs(t *testing.T) { time.Sleep(time.Hour) }\n")
+	write(t, root, "add_test.go", "package fixture\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestHangs(t *testing.T) {\n\tprint(\"no line end\")\n\ttime.Sleep(time.Hour)\n}\n")
 	c := status(check(t, home, root), "go test")
 	if c.Status != Fail || !strings.Contains(strings.Join(c.Details, "\n"), "package failed: fixture (stopped at the time limit of 1s") {
+		t.Errorf("%s %s %q", c.Status, c.Summary, c.Details)
+	}
+}
+
+// What a test prints doesn't make its failure one of a slow machine.
+func TestATestCannotClaimThatTimeRanOut(t *testing.T) {
+	home, root := fixture(t)
+	write(t, root, "add_test.go", "package fixture\n\nimport \"testing\"\n\nfunc TestWrong(t *testing.T) {\n\tprintln(\"panic: test timed out after 25m0s\")\n\tt.Fatal(\"wrong\")\n}\n")
+	c := status(check(t, home, root), "go test")
+	if all := strings.Join(c.Details, "\n"); c.Status != Fail || !strings.Contains(all, "package failed: fixture") || strings.Contains(all, "time limit") {
 		t.Errorf("%s %s %q", c.Status, c.Summary, c.Details)
 	}
 }
