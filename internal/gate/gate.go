@@ -720,6 +720,14 @@ func isTest(fn *ast.FuncDecl, prefix, arg string) bool {
 // another one that runs at the same time. A line that a test logs starts with spaces and is none.
 var lostResult = regexp.MustCompile(`^(?:[^ ].*)?\x16--- (PASS|FAIL|SKIP): (\S+) \(`)
 
+// testLimit is how long the tests of one package may take. Go's own 10 minutes are too few for a
+// low-spec machine that is busy, and a healthy run then reads as a failure. It ends before the
+// check's 30 minutes do, because Go names the test that hangs. A variable for the tests.
+var testLimit = 25 * time.Minute
+
+// outOfTime is what the output holds when a package has reached that limit.
+var outOfTime = regexp.MustCompile(`^(?:panic: test timed out after|\*\*\* Test killed)`)
+
 // checkTests runs the Go tests uncached, reads the results from the JSON event stream, and holds
 // them to the tests the files declare. A program that ends itself with status 0 (from an init
 // function, or part-way through a test) is a pass to `go test`, so a passing exit code and passing
@@ -735,7 +743,7 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		c.Status, c.Summary, c.Details = Fail, "the packages and their tests cannot be listed", lastLines(out, 15)
 		return c
 	}
-	out, err = w.run(ctx, root, readOnly(root), "go", "test", "-count=1", "-json", "./...")
+	out, err = w.run(ctx, root, readOnly(root), "go", "test", "-count=1", "-timeout="+testLimit.String(), "-json", "./...")
 	if why := w.notRun(err, "go"); why != "" {
 		c.Status, c.Summary, c.Details = Unchecked, why, lastLines(out, 5)
 		return c
@@ -743,6 +751,7 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 	var passed, failed, skipped int
 	var failures, tail []string
 	pkgs := map[string]string{}
+	late := map[string]bool{}
 	ended := map[string]bool{} // package and test, for every test that reported how it ended
 	sc := bufio.NewScanner(bytes.NewReader(out))
 	sc.Buffer(make([]byte, 64<<10), 4<<20)
@@ -756,6 +765,9 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		}
 		if m := lostResult.FindStringSubmatch(ev.Output); m != nil {
 			ev.Action, ev.Test = strings.ToLower(m[1]), m[2]
+		}
+		if ev.Action == "output" && outOfTime.MatchString(ev.Output) {
+			late[ev.Package] = true
 		}
 		if ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip" {
 			ended[ev.Package+" "+ev.Test] = true
@@ -798,7 +810,11 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		c.Summary = fmt.Sprintf("%d test(s) failed in %d package(s); %d passed", failed, len(failedPkgs), passed)
 		c.Details = append(failures, lastLines([]byte(strings.Join(tail, "\n")), 15)...)
 		for _, p := range failedPkgs {
-			c.Details = append(c.Details, "package failed: "+p)
+			why := ""
+			if late[p] {
+				why = " (stopped at the time limit of " + testLimit.String() + " for one package)"
+			}
+			c.Details = append(c.Details, "package failed: "+p+why)
 		}
 	case len(silent) > 0:
 		c.Status = Fail

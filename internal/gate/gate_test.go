@@ -764,7 +764,7 @@ func TestContainerModeRunsTheChecksThroughTheEngine(t *testing.T) {
 			t.Errorf("the home appears in the engine command: %s", line)
 		}
 		vet = vet || strings.HasSuffix(line, " img go vet ./...")
-		test = test || strings.HasSuffix(line, " img go test -count=1 -json ./...")
+		test = test || strings.HasSuffix(line, " img go test -count=1 -timeout=25m0s -json ./...")
 	}
 	if !vet || !test {
 		t.Fatalf("go vet through the engine: %v, go test through the engine: %v", vet, test)
@@ -837,4 +837,16 @@ func TestProofs(t *testing.T) {
 	write(t, root, "proofs/Main.lean", "theorem two : 1 + 1 = 3 := sorry\n")
 	broken := func(string) (string, error) { return exec.LookPath("go") }
 	expect(broken, map[string]string{"proof-scan": Fail, "agreement": Fail, "lean build": Fail, "proof audit": Unchecked, "vectors": Unchecked})
+}
+
+func TestAPackageThatRunsOutOfTimeSaysSo(t *testing.T) {
+	old := testLimit
+	testLimit = time.Second
+	defer func() { testLimit = old }()
+	home, root := fixture(t)
+	write(t, root, "add_test.go", "package fixture\n\nimport (\n\t\"testing\"\n\t\"time\"\n)\n\nfunc TestHangs(t *testing.T) { time.Sleep(time.Hour) }\n")
+	c := status(check(t, home, root), "go test")
+	if c.Status != Fail || !strings.Contains(strings.Join(c.Details, "\n"), "package failed: fixture (stopped at the time limit of 1s") {
+		t.Errorf("%s %s %q", c.Status, c.Summary, c.Details)
+	}
 }
