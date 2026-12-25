@@ -608,6 +608,13 @@ func (d *Device) guarded(name string) error {
 	if strings.HasPrefix(name, `\\`) {
 		return errors.New("this device protects folders, and with the name of a share or a device it cannot be told whether the file is in one; give its ordinary path")
 	}
+	if name, err = store.Resolve(name); err != nil { // a link may lead to another drive
+		return err
+	}
+	if strings.HasPrefix(name, `\\`) {
+		return errors.New("this device protects folders, and this path leads to a share or a device, so it cannot be told whether the file is in one")
+	}
+	vol, asked := filepath.VolumeName(name), false
 	for _, keep := range pol.Protect {
 		if _, err := store.Resolve(keep); err != nil {
 			return fmt.Errorf("which folders are protected here is unknown, so nothing was written: %w", err)
@@ -616,14 +623,15 @@ func (d *Device) guarded(name string) error {
 		if store.Inside(keep, name) {
 			return no
 		}
-		if vol := filepath.VolumeName(name); !strings.EqualFold(vol, filepath.VolumeName(keep)) {
-			if err := realDrive(vol); err != nil {
-				return err
-			}
-		}
 		k, err := os.Stat(keep)
 		if err != nil {
 			continue // not there: nothing in it to protect
+		}
+		if !asked && !strings.EqualFold(vol, filepath.VolumeName(keep)) {
+			if err := realDrive(vol); err != nil {
+				return err
+			}
+			asked = true
 		}
 		for at := name; ; at = filepath.Dir(at) {
 			if st, err := os.Stat(at); err == nil && os.SameFile(k, st) {
@@ -637,19 +645,21 @@ func (d *Device) guarded(name string) error {
 	return nil
 }
 
+// systemTool runs one of Windows' own programs, not what is first on PATH. A variable for the tests.
+var systemTool = func(ctx context.Context, name string, args ...string) ([]byte, error) {
+	return exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", name), args...).Output()
+}
+
 // realDrive returns an error for a drive letter that stands for a folder (subst) or a share (net
 // use), and when that cannot be told. The system's own tools know; what they answer is read without
 // its words, which are translated. It is a variable for the tests.
 var realDrive = func(vol string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	tool := func(name string, args ...string) ([]byte, error) {
-		return exec.CommandContext(ctx, filepath.Join(os.Getenv("SystemRoot"), "System32", name), args...).Output()
-	}
 	unsure := func(err error) error {
 		return fmt.Errorf("this device protects folders, and it cannot be told whether %s is a drive of its own, so nothing was written: %w", vol, err)
 	}
-	list, err := tool("subst.exe")
+	list, err := systemTool(ctx, "subst.exe")
 	if err != nil {
 		return unsure(err)
 	}
@@ -657,7 +667,7 @@ var realDrive = func(vol string) error {
 	if isSubst(string(list), vol) {
 		return no
 	}
-	_, err = tool("net.exe", "use", vol) // fails for a letter that is not a share
+	_, err = systemTool(ctx, "net.exe", "use", vol) // fails for a letter that is not a share
 	var exit *exec.ExitError
 	switch {
 	case err == nil:

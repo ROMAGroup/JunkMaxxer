@@ -162,6 +162,8 @@ func TestHalfARequestTakesNoDownloadsPlace(t *testing.T) {
 		"one byte":         "G",
 		"no end":           "GET / HTTP/1.1\r\nHost: x\r\n",
 		"done, then quiet": "GET / HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\n\r\n",
+		"a body announced": "GET / HTTP/1.1\r\nHost: x\r\nContent-Length: 10\r\n\r\n",
+		"a body in chunks": "POST / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			b := newBench(t, []byte("payload"))
@@ -209,4 +211,25 @@ func TestAStalledDownloadEndsByItself(t *testing.T) {
 		}
 	}
 	soon(t, b.addr, 30*time.Second) // all places were taken, and nobody closed one
+}
+
+func TestHalfARequestCountsAsAStranger(t *testing.T) {
+	b := newBench(t, []byte("payload"))
+	var first net.Conn
+	for range 17 { // one more than there is room for: the oldest goes
+		c, err := net.Dial("tcp", b.addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		_, _ = io.WriteString(c, "G")
+		if first == nil {
+			first = c
+		}
+		time.Sleep(20 * time.Millisecond) // its byte is seen before the next one comes
+	}
+	_ = first.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if _, err := first.Read(make([]byte, 1)); err == nil || os.IsTimeout(err) {
+		t.Errorf("the oldest stays open: %v", err)
+	}
 }

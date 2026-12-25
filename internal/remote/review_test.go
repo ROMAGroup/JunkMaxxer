@@ -255,12 +255,25 @@ func TestADriveLetterIsNoWayIntoAProtectedFolder(t *testing.T) {
 	defer func() { realDrive = old }()
 	asked := ""
 	realDrive = func(vol string) error { asked += vol; return errors.New("a folder") }
-	if p.d.guarded(`q:\x`) == nil || asked != "q:" {
+	if p.d.guarded(`q:\x`) == nil || !strings.EqualFold(asked, "q:") {
 		t.Errorf("another letter: allowed, or not looked at (%q)", asked)
 	}
 	asked = ""
 	if err := p.d.guarded(filepath.Join(t.TempDir(), "x")); err != nil || asked != "" {
 		t.Errorf("the protected folder's own drive: %v, asked about %q", err, asked)
+	}
+	link := filepath.Join(t.TempDir(), "link")
+	if os.Symlink(`\\localhost\ADMIN$`, link) == nil && p.d.guarded(filepath.Join(link, "x")) == nil {
+		t.Error("a link to a share: allowed")
+	}
+	var pol policy.Policy
+	must(t, json.Unmarshal([]byte(policy.Example()), &pol))
+	pol.Protect = []string{at, t.TempDir()}
+	writeJSON(t, policy.Path(p.dev), pol)
+	n := 0
+	realDrive = func(string) error { n++; return nil }
+	if err := p.d.guarded(`q:\x`); err != nil || n != 1 {
+		t.Errorf("two protected folders: %v, asked %d times", err, n)
 	}
 	realDrive = func(string) error { return nil }
 	if err := p.d.guarded(`q:\x`); err != nil {
@@ -308,9 +321,52 @@ func TestRealDrive(t *testing.T) {
 		if p.d.guarded(vol+`\x`) == nil {
 			t.Error("a way into the protected folder")
 		}
+		link := filepath.Join(t.TempDir(), "link")
+		if err := os.Symlink(vol+`\`, link); err != nil {
+			t.Log("no links here:", err)
+		} else if p.d.guarded(filepath.Join(link, "x")) == nil {
+			t.Error("a way into the protected folder through a link")
+		}
 	}
 	t.Setenv("SystemRoot", t.TempDir())
 	if realDrive("C:") == nil {
 		t.Error("without the tools it cannot be told, and was allowed")
+	}
+}
+
+func TestWhatTheToolsSayAboutADrive(t *testing.T) {
+	old := systemTool
+	defer func() { systemTool = old }()
+	failed := exec.Command(os.Args[0], "-no-such-flag").Run() // a program that ran and said no
+	var exit *exec.ExitError
+	if !errors.As(failed, &exit) {
+		t.Fatal(failed)
+	}
+	missing := errors.New("not there")
+	for name, c := range map[string]struct {
+		list     string
+		subst    error
+		use      error
+		ordinary bool
+	}{
+		"an ordinary drive":  {"", nil, failed, true},
+		"another is a subst": {"R:\\: => C:\\keep\r\n", nil, failed, true},
+		"a folder":           {"Q:\\: => C:\\keep\r\n", nil, failed, false},
+		"a share":            {"", nil, nil, false},
+		"no subst":           {"", missing, failed, false},
+		"no net":             {"", nil, missing, false},
+	} {
+		systemTool = func(_ context.Context, tool string, args ...string) ([]byte, error) {
+			if tool == "subst.exe" {
+				return []byte(c.list), c.subst
+			}
+			if strings.Join(args, " ") != "use Q:" {
+				t.Errorf("%s %q", tool, args)
+			}
+			return nil, c.use
+		}
+		if err := realDrive("Q:"); (err == nil) != c.ordinary {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
 }
