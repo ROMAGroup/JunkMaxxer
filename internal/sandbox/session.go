@@ -141,7 +141,15 @@ type Warm struct {
 }
 
 // defaultWarm prebuilds what the Go checks need, when the image has Go, and is a no-op otherwise.
-const defaultWarm = "if command -v go >/dev/null 2>&1; then go build std && go vet std; fi"
+//
+// Vet's facts about the standard library come from vetting one package that imports all of it, once
+// as `go vet` and once as `go test`, which vets with other settings and keeps its facts apart.
+// `go vet std` is not the same: it looks for mistakes in the standard library itself, which takes
+// longer, leaves out what `go test` asks for, and since Go added "vetxonly" to the key of a cached
+// result, leaves nothing that a check of another package can use.
+const defaultWarm = `if command -v go >/dev/null 2>&1; then go build std && d=$(mktemp -d) && cd "$d" && echo "module warm" > go.mod && ` +
+	`(echo "package warm"; go list std | grep -vE '(^|/)(internal|vendor)(/|$)' | sed 's/.*/import _ "&"/') > warm.go && ` +
+	`echo "package warm" > warm_test.go && go vet . && go test . && cd / && rm -rf "$d"; fi`
 
 // WarmImage plans the build of a warmed image from base. extra are additional shell commands to
 // run in it (for example fetching a project's dependencies). Nothing judged is run or copied in.
