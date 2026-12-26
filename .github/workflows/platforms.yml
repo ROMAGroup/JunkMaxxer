@@ -264,7 +264,7 @@ jobs:
           for go in 1.24 1.27; do for r in old new; do
             echo "== $go $r"; s=$(date +%s)
             docker run --name "x$go$r" "golang:$go-alpine" sh -c "s=\$(date +%s); go build std; echo build std \$(( \$(date +%s) - s )) s; ${!r}; echo all \$(( \$(date +%s) - s )) s; du -sm /root/.cache/go-build"
-            docker commit -q "x$go$r" "w$go$r" ; echo "with commit $(( $(date +%s) - s )) s"
+            docker commit "x$go$r" "w$go$r" >/dev/null; echo "with commit $(( $(date +%s) - s )) s"
             docker run --rm --network none -v "$PWD:/f:ro" "w$go$r" sh -c "$probe"
           done; done
 
