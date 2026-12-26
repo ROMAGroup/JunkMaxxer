@@ -245,6 +245,31 @@ jobs:
           "$jm" lab try app -label contained-warm -dir "$work/app-fast" || true
           test -z "$(docker ps -q --filter name=jm-)" || { echo "a jm container was left running"; docker ps; exit 1; }
 
+  # Temporary: the old way on the same planted bugs.
+  planted-old:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - run: go run ./tools/dist -targets linux/386,linux/amd64,linux/arm,windows/386,plan9/386,ios/arm64,js/wasm,wasip1/wasm || true
+      - run: docker pull -q golang:1.24-alpine
+      - shell: bash
+        run: |
+          new="$(sed -n '/^const defaultWarm/,/fi`$/p' internal/sandbox/session.go | grep -o '`.*`' | tr -d '`' | tr -d '\n')"
+          old='if command -v go >/dev/null 2>&1; then go build std && go vet std; fi'
+          for r in old new; do docker run --name "x$r" golang:1.24-alpine sh -c "${!r}"; docker commit "x$r" "w$r" >/dev/null; done
+          mkdir -p "$RUNNER_TEMP/f"; cd "$RUNNER_TEMP/f"
+          printf 'module fixture\n\ngo 1.22\n' > go.mod
+          go() { for r in old new; do echo "== $1: $r"; docker run --rm --network none -v "$PWD:/f:ro" -w /f "w$r" sh -c 'go vet ./...; echo "vet exit $?"; go test -count=1 ./... 2>&1 | tail -5; go test -count=1 ./... >/dev/null 2>&1; echo "test exit $?"'; done; }
+          printf 'package fixture\n\nimport "testing"\n\nfunc TestAdd(t *testing.T) {\n\tif Add(2, 2) != 4 {\n\t\tt.Fatal("wrong")\n\t}\n}\n' > add_test.go
+          printf 'package fixture\n\nfunc Add(a, b int) int { return a + b }\n' > add.go; go "nothing wrong"
+          printf 'package fixture\n\nfunc Add(a, b int) int { return a - b }\n' > add.go; go "wrong answer"
+          printf 'package fixture\n\nimport "log"\n\nfunc Add(a, b int) int { log.Printf("%%d", "x"); return a + b }\n' > add.go; go "a mistake only vet sees, through what it knows of log"
+          printf 'package fixture\n\nimport "context"\n\nfunc Add(a, b int) int { _, _ = context.WithCancel(context.Background()); return a + b }\n' > add.go; go "a lost cancel"
+
   # Fails the run when a job is too slow or a job it needs failed.
   budget:
     needs: [repo-standard, test, proofs, cross-compile, container, container-cost]
