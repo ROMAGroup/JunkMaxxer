@@ -3,11 +3,6 @@
 //
 //	go run ./tools/dist                          all targets
 //	go run ./tools/dist -targets linux/arm64,windows/amd64
-//	go run ./tools/dist -at-once 4               four targets at a time
-//
-// Every target needs its own copy of the standard library. Go's build cache keeps those copies, so
-// only the first run for a Go version is slow. -at-once helps that first run on a machine with
-// memory to spare; the default of one target at a time is for the small machines jm is about.
 package main
 
 import (
@@ -15,19 +10,16 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 )
 
 func main() {
 	only := flag.String("targets", "", "comma-separated goos/goarch list (default: every target)")
 	out := flag.String("out", "dist", "output directory")
-	atOnce := flag.Int("at-once", 1, "how many targets to build at the same time")
 	flag.Parse()
 
 	targets, err := selectTargets(*only)
@@ -39,51 +31,24 @@ func main() {
 		fmt.Fprintln(os.Stderr, "dist:", err)
 		os.Exit(1)
 	}
-	if !buildAll(os.Stdout, targets, *atOnce, func(t string) (string, error) { return build(t, *out) }) {
-		os.Exit(1)
-	}
-}
-
-// buildAll builds every target, atOnce of them at a time, prints one line for each in the order
-// given and a count, and says whether none failed.
-func buildAll(w io.Writer, targets []string, atOnce int, build func(string) (string, error)) bool {
-	type result struct {
-		msg string
-		err error
-	}
-	results := make([]result, len(targets))
-	next := make(chan int)
-	var wg sync.WaitGroup
-	for range max(atOnce, 1) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for i := range next {
-				results[i].msg, results[i].err = build(targets[i])
-			}
-		}()
-	}
-	for i := range targets {
-		next <- i
-	}
-	close(next)
-	wg.Wait()
-
 	failed, skipped := 0, 0
-	for i, t := range targets {
+	for _, t := range targets {
+		msg, err := build(t, *out)
 		status := "ok"
 		switch {
-		case errors.Is(results[i].err, errSkipped):
+		case errors.Is(err, errSkipped):
 			status = "skip"
 			skipped++
-		case results[i].err != nil:
+		case err != nil:
 			status = "FAIL"
 			failed++
 		}
-		fmt.Fprintf(w, "%-18s %-5s %s\n", t, status, results[i].msg)
+		fmt.Printf("%-18s %-5s %s\n", t, status, msg)
 	}
-	fmt.Fprintf(w, "%d built, %d skipped, %d failed\n", len(targets)-failed-skipped, skipped, failed)
-	return failed == 0
+	fmt.Printf("%d built, %d skipped, %d failed\n", len(targets)-failed-skipped, skipped, failed)
+	if failed > 0 {
+		os.Exit(1)
+	}
 }
 
 var errSkipped = errors.New("skipped")
