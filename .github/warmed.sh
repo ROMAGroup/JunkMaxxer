@@ -19,7 +19,8 @@ read -r by_vet by_test <<<"$vetted"
 echo "vet.cfg named: $by_vet times by go vet, $by_test by go test"
 # Twice is the package itself. net/http brings in more than a hundred others.
 for n in "$by_vet" "$by_test"; do
-  if [ "$n" -lt 1 ] || [ "$n" -gt 8 ]; then
+  # Written so that an answer that is no number fails too.
+  if ! { [ "$n" -ge 1 ] && [ "$n" -le 8 ]; }; then
     echo "the image doesn't hold what a check needs" >&2
     exit 1
   fi

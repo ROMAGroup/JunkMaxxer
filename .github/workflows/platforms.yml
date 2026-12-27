@@ -181,8 +181,8 @@ jobs:
           "$jm" judge verify "$RUNNER_TEMP"/jm-spool/results/*.json
           test -z "$(docker ps -q --filter name=jm-)" || { echo "a jm container was left running"; docker ps; exit 1; }
 
-  # Not a pass/fail job: it prints what running judged code in a container costs here, so the
-  # overhead is a measured number and regressions in it are visible in the log. A job of its own
+  # Prints what running judged code in a container costs here, so the overhead is a measured
+  # number and regressions in it are visible in the log; only its last step judges. A job of its own
   # because the measurement alone takes over half of the 5-minute budget.
   container-cost:
     name: what the container costs
