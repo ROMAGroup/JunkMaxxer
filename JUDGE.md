@@ -124,8 +124,8 @@ What that enforces, each line of it proved by a test:
   standard library and vet's facts already compiled, and switches to it. The cache sits in a
   read-only image layer, so judged code can read it and cannot change it.
 
-  Measured on a real engine (Linux CI runner, a one-test module): `jm check` took 1.2 s directly,
-  12 s in a plain `golang` image, and 1.3 to 3.1 s after `jm judge warm` (which took 136 s, once).
+  Measured on a real engine (Linux CI runner, a one-test module): `jm check` took 0.6 s directly,
+  9.8 s in a plain `golang` image, and 0.6 to 1.5 s after `jm judge warm` (which took 25 s, once).
   Add project-specific steps with `-run "go mod download"` and the like.
 
 - **Modules.** There is no network, and the tree is read-only, so `go.mod`/`go.sum` must be

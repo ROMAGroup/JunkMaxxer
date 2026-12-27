@@ -84,10 +84,13 @@ jobs:
   cross-compile:
     name: cross-compile (${{ matrix.part }} of 3)
     runs-on: ubuntu-latest
-    # Every target rebuilds the standard library, so one job took over 8 minutes. Three parts
-    # keep each job inside the 5-minute budget; together they still try every target in
-    # `go tool dist list`. Five give no program: three Android ones are skipped, and for iOS only
-    # the library packages are built (tools/dist).
+    # Every target needs its own copy of the standard library: about 27 CPU seconds each, and the
+    # rest of a build is about one. The copies depend on the Go version alone, so they are kept in
+    # a build cache of their own (setup-go's is saved once, by whichever job ends first, and never
+    # holds them). Go recompiles whatever changed, so jm itself is always built from this commit.
+    # Three parts keep a run without the cache inside the 5-minute budget; together they try every
+    # target in `go tool dist list`. Five give no program: three Android ones are skipped, and for
+    # iOS only the library packages are built (tools/dist).
     strategy:
       fail-fast: false
       matrix:
@@ -97,11 +100,23 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version: stable
+      - id: go
+        run: echo "version=$(go env GOVERSION)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6
+        with:
+          path: ~/.cache/cross-compile
+          key: cross-compile-${{ matrix.part }}-of-3-${{ steps.go.outputs.version }}
       - name: build this part's targets
         run: |
           targets="$(go tool dist list | awk -v part=${{ matrix.part }} 'NR % 3 == part - 1' | paste -sd, -)"
           test -n "$targets"
-          go run ./tools/dist -targets "$targets"
+          go build -o "$RUNNER_TEMP/dist" ./tools/dist
+          # Go throws away what it hasn't used for five days before it looks at what this run
+          # needs, so tell it that what was restored is in use.
+          export GOCACHE="$HOME/.cache/cross-compile"
+          mkdir -p "$GOCACHE"
+          find "$GOCACHE" -type f -exec touch {} +
+          "$RUNNER_TEMP/dist" -targets "$targets"
 
   # Isolation between the judged and the judge, against a real container engine. This job is the
   # only place container mode runs: it was written on a machine with no engine. See JUDGE.md.
@@ -166,8 +181,8 @@ jobs:
           "$jm" judge verify "$RUNNER_TEMP"/jm-spool/results/*.json
           test -z "$(docker ps -q --filter name=jm-)" || { echo "a jm container was left running"; docker ps; exit 1; }
 
-  # Not a pass/fail job: it prints what running judged code in a container costs here, so the
-  # overhead is a measured number and regressions in it are visible in the log. A job of its own
+  # Prints what running judged code in a container costs here, so the overhead is a measured
+  # number and regressions in it are visible in the log; only its last step judges. A job of its own
   # because the measurement alone takes over half of the 5-minute budget.
   container-cost:
     name: what the container costs
@@ -229,6 +244,10 @@ jobs:
           "$jm" check -dir "$work/repo" | tail -4 || true
           "$jm" lab try app -label contained-warm -dir "$work/app-fast" || true
           test -z "$(docker ps -q --filter name=jm-)" || { echo "a jm container was left running"; docker ps; exit 1; }
+      # A new check vets its own package and nothing of the standard library again: go vet and
+      # go test each find in the image what they ask for. They keep it apart.
+      - name: the warmed image serves go vet and go test
+        run: bash .github/warmed.sh docker run --rm --network none -i "$(docker images jm-judge --format '{{.Repository}}:{{.Tag}}' | head -n 1)" sh
 
   # Fails the run when a job is too slow or a job it needs failed.
   budget:
