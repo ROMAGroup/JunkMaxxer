@@ -244,6 +244,10 @@ jobs:
           "$jm" check -dir "$work/repo" | tail -4 || true
           "$jm" lab try app -label contained-warm -dir "$work/app-fast" || true
           test -z "$(docker ps -q --filter name=jm-)" || { echo "a jm container was left running"; docker ps; exit 1; }
+      # A new check vets its own package and nothing of the standard library again: go vet and
+      # go test each find in the image what they ask for. They keep it apart.
+      - name: the warmed image serves go vet and go test
+        run: bash .github/warmed.sh docker run --rm --network none -i "$(docker images jm-judge --format '{{.Repository}}:{{.Tag}}' | head -n 1)" sh
 
   # Fails the run when a job is too slow or a job it needs failed.
   budget:
