@@ -124,6 +124,6 @@ of this repository (240 files) and a check that computes for 4.5 s:
 
 The three `jm exec` runs took turns, because each declared nearly the whole RAM budget.
 
-**What it costs:** the first look reads the whole project. For 20,000 files of 8 KB that took 98 s on the
-same laptop (later looks 1.2 to 1.3 s), with 4 files read at once. It now reads 16 at once, which on a
-faster PC took 1 ms for each file where 4 took 2.6 ms; not measured again on the laptop, nor on a disk that spins.
+**What it costs:** the first look reads the whole project. For 20,000 files of 8 KB that takes 47 s on
+the same laptop (later looks 1.3 to 1.4 s), with 16 files read at once; with 4 it took 98 s. Not
+measured on a disk that spins.

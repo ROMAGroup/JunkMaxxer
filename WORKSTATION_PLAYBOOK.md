@@ -117,7 +117,7 @@ jm once -- <test command>           # nothing runs if it passed on the same file
 ```
 - **Root cause:** agents repeat checks on files that did not change, and start the same one side by side.
 - **Measured (laptop, 12 threads, 8 GB):** a repeat 0.16 s instead of 4.6 s; three at once 5.6 s instead of 14.1 s.
-- **Tradeoff:** the first look reads the whole project (240 files 2.9 s, 20,000 files 98 s with 4 readers, now 16), and it cannot see a network or a database. When to use it and when not: `ONCE.md`.
+- **Tradeoff:** the first look reads the whole project (240 files 2.9 s, 20,000 files 47 s), and it cannot see a network or a database. When to use it and when not: `ONCE.md`.
 - **Rollback:** use `jm exec` instead; `jm once -clear` removes what was kept.
 
 **The RAM-budget rule is an estimate. Measure the real answer for workloads you run often:**
