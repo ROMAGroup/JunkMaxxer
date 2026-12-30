@@ -88,6 +88,8 @@ to about 10 s for the first; the idle service used 0.14 s of CPU in 50 s (0.3% o
 
 ## Limits
 
+- No answer from a device that is on and on the same network: a virus scanner there may have removed
+  JunkMaxxer ([`DEPLOY.md`](DEPLOY.md), "When a virus scanner objects").
 - The device must be on, awake and signed in, and both must share a network. In different places that
   takes a private overlay network on both, see above; JunkMaxxer has no relay of its own.
 - If this computer's address changes while the device is away, the device looks it up by name; where
