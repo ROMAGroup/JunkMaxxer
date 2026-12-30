@@ -88,7 +88,7 @@ func Run(argv []string, opt Options) (Result, error) {
 		ctx, cancel = context.WithTimeout(ctx, opt.Timeout)
 		defer cancel()
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := proc.Command(ctx, argv...)
 	cmd.Dir = opt.Dir
 	cmd.Env = append(os.Environ(), opt.Env...)
 	cmd.Stdin = nil
@@ -130,7 +130,7 @@ func Run(argv []string, opt Options) (Result, error) {
 func Diagnose(r Result, jobs, cpus int) []string {
 	var d []string
 	if r.TimedOut {
-		d = append(d, "timed out: the command was killed; child processes it started may still be running")
+		d = append(d, "timed out: the command was stopped, and what it had started as far as the system's own tool (taskkill or ps) found it; a program that detached itself may still be running")
 	} else if r.ExitCode != 0 {
 		d = append(d, fmt.Sprintf("command failed (exit %d): read the tail, then the full log at %s", r.ExitCode, r.LogPath))
 	}

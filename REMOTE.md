@@ -50,9 +50,9 @@ In Git Bash set `MSYS_NO_PATHCONV=1`, or it rewrites arguments such as `/c`.
   folders are protected, names of network shares, and drive letters that stand for a folder or a share, are refused for these too); what a command run with `run`
   does is not kept and cannot be undone.
 - **Commands** get the device's own job limits (as `jm exec` gives them), stop after 10 minutes unless
-  `-timeout` says otherwise, and stop when the connection, the permission or JunkMaxxer ends. On
-  Windows that includes what the command started, except for a program whose own parent has already
-  ended; elsewhere such children may stay.
+  `-timeout` says otherwise, and stop when the connection, the permission or JunkMaxxer ends.
+  That includes what the command started, as far as the device's own `taskkill` or `ps` finds it: not a
+  program whose own parent has already ended, and nothing where the tool is missing.
 
 ## When the two are in different places
 
