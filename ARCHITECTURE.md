@@ -25,7 +25,7 @@ The codebase is intentionally portable: no OS-specific Go files, no build tags, 
 - `JM_HOME` selects the JunkMaxxer home. If unset, `os.UserConfigDir()` is used with a `junkmaxxer` subdirectory.
 - `policy.json` in `JM_HOME` declares machine budgets and protected paths.
 - Sign-in launchers (`internal/autostart`) are chosen by what is found on the machine (a Startup folder, `systemctl`, `launchctl`), not by an OS switch, the same way `internal/cache` detects tools. Each is data: one file and the launcher's own commands.
-- Timeouts use `context` cancellation and kill the command process started by `jm` (child processes are not guaranteed killed; this is a known limit).
+- Timeouts use `context` cancellation and stop the command with everything it started (`proc.Command`). Which programs those are is asked of the system's own tool, whichever is there (`taskkill` or `ps`). Limits: a program whose own starter had already ended is not found, and where neither tool exists only the command itself ends.
 
 OpenFang is treated as an example integration host, like any other MCP-capable host. There is no OpenFang-specific or OS-specific code path.
 

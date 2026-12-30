@@ -319,7 +319,7 @@ func runOnce(dir string, argv []string, seed, marker string, timeout time.Durati
 		out.want = []byte(marker + ":" + seed)
 	}
 
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := proc.Command(ctx, argv...)
 	cmd.Dir = dir
 	cmd.Env = gradeEnv(seed)
 

@@ -35,6 +35,10 @@ func TestMain(m *testing.M) {
 		time.Sleep(time.Until(until("PROC_TEST_END")))
 		os.Exit(3)
 	}
+	if dir := os.Getenv("PROC_TEST_BEAT"); dir != "" {
+		beat(dir)
+		os.Exit(0)
+	}
 	os.Exit(m.Run())
 }
 

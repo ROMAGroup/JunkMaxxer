@@ -23,6 +23,7 @@ import (
 	"junkmaxxer/internal/govern"
 	"junkmaxxer/internal/link"
 	"junkmaxxer/internal/policy"
+	"junkmaxxer/internal/proc"
 	"junkmaxxer/internal/rules"
 	"junkmaxxer/internal/share"
 	"junkmaxxer/internal/store"
@@ -473,12 +474,11 @@ func (d *Device) run(p *peer, op Op) (Reply, error) {
 	limit := time.Duration(min(max(op.TimeoutSec, 1), 24*3600)) * time.Second
 	ctx, cancel := context.WithTimeout(p.ctx, limit)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := proc.Command(ctx, argv...)
 	cmd.Dir = wd
 	cmd.Env = append(append(os.Environ(), plan.Env()...), lease.Env()...)
 	cmd.Stdout, cmd.Stderr = output{p.Conn, 1}, output{p.Conn, 2}
 	cmd.WaitDelay = 5 * time.Second
-	cmd.Cancel = func() error { return stopTree(cmd.Process) }
 	d.logf("remote: run %q", op.Argv)
 	start := time.Now()
 	err = cmd.Run()
@@ -504,19 +504,6 @@ func cleanExt(name string) string {
 		return e
 	}
 	return ""
-}
-
-// stopTree ends a command that this package started. Where the system has a tool that also ends
-// what the command itself started, that is used; elsewhere such children may stay.
-func stopTree(p *os.Process) error {
-	if root := os.Getenv("SystemRoot"); root != "" { // the system's own, not what is first on PATH
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		if exec.CommandContext(ctx, filepath.Join(root, "System32", "taskkill.exe"), "/PID", strconv.Itoa(p.Pid), "/T", "/F").Run() == nil {
-			return nil
-		}
-	}
-	return p.Kill()
 }
 
 // open opens a regular file and nothing else: reading a pipe or a device could wait for ever.

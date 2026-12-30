@@ -79,6 +79,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"junkmaxxer/internal/proc"
 	"junkmaxxer/internal/sandbox"
 	"junkmaxxer/internal/seal"
 	"junkmaxxer/internal/store"
@@ -507,7 +508,7 @@ func skipSites(root string) []string {
 // --- running tools ---
 
 func run(ctx context.Context, dir string, argv ...string) (out []byte, err error) {
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := proc.Command(ctx, argv...)
 	cmd.Dir = dir
 	if argv[0] == "go" {
 		cmd.Env = append(os.Environ(), "GOFLAGS="+safeGoFlags(goFlags(ctx, dir)))

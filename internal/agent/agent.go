@@ -34,6 +34,7 @@ import (
 	"unicode"
 
 	"junkmaxxer/internal/control"
+	"junkmaxxer/internal/proc"
 )
 
 // Client answers one prompt.
@@ -220,7 +221,7 @@ func (c *cli) run(ctx context.Context, argv []string, dir string, timeout time.D
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd := proc.Command(ctx, argv...)
 	if ext := strings.ToLower(filepath.Ext(cmd.Path)); stdin == "" && (ext == ".cmd" || ext == ".bat") {
 		return "", fmt.Errorf("%w: %s is a batch file, and cmd.exe would read the prompt's text as commands: use a command that reads the prompt from stdin (no {prompt} in it)", errNotSent, c.argv[0])
 	}

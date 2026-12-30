@@ -120,6 +120,12 @@ jm once -- <test command>           # nothing runs if it passed on the same file
 - **Tradeoff:** the first look reads the whole project (240 files 2.9 s, 20,000 files 47 s), and it cannot see a network or a database. When to use it and when not: `ONCE.md`.
 - **Rollback:** use `jm exec` instead; `jm once -clear` removes what was kept.
 
+**A command that ran out of time must give its RAM back (`-timeout`):**
+- **Root cause:** ending `go test`, `make` or an agent CLI leaves the test programs and compilers it started, with their RAM and cores, while the next command already gets the budget.
+- **Measured (32 GB PC):** a test that holds 400 MB, stopped after 8 s: 442 MB stayed in use before, nothing now.
+- **Tradeoff:** stopping takes about half a second longer, and a build daemon that the stopped command itself had started ends too.
+- **Rollback:** `proc.Command` in `internal/proc/tree.go` is the one place; without its `Cancel` only the command ends.
+
 **The RAM-budget rule is an estimate. Measure the real answer for workloads you run often:**
 ```bash
 jm tune -name build -per-job-mb 800 -- make      # tries 1, 2, 4, ... jobs; stops once more jobs stop helping
