@@ -171,12 +171,14 @@ func (b Book) Begin(ctx context.Context, a Ask) (*Turn, error) {
 	}
 	t := &Turn{b: b, print: a.Print, token: token, stop: make(chan struct{})}
 	start := time.Now()
-	waitFor, waited := "", false
-	// moved looks at the project again after a wait, before an answer is taken or a run begins.
+	waitFor, waited, stale := "", false, false // stale: it waited since it last looked
+	// moved looks at the project again after a wait, before an answer is taken or a run begins. Once
+	// for each wait: where something writes files all the time, the check must still start.
 	moved := func() (bool, error) {
-		if !waited || a.Again == nil {
+		if !stale || a.Again == nil {
 			return false, nil
 		}
+		stale = false
 		now, err := a.Again()
 		if err != nil || now.Key == a.Print.Key {
 			return false, err
@@ -240,7 +242,7 @@ func (b Book) Begin(ctx context.Context, a Ask) (*Turn, error) {
 		if !waited && a.Note != nil {
 			a.Note("the same check runs right now (pid " + strconv.Itoa(e.Runner.PID) + "); waiting for its result instead of starting a second one")
 		}
-		waitFor, waited = e.Runner.Token, true
+		waitFor, waited, stale = e.Runner.Token, true, true
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

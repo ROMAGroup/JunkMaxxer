@@ -6,6 +6,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -288,6 +289,32 @@ func TestItsOwnRunAfterAWait(t *testing.T) {
 	defer end(w)
 	if w == nil || w.Got != nil || w.Print().Key != "k9" {
 		t.Errorf("runs for the files as they were before the wait: %+v", w)
+	}
+}
+
+// Something writes into the project all the time. After a wait the check must still start.
+func TestFilesThatKeepChangingAfterAWait(t *testing.T) {
+	b := quick(t)
+	first := begin(t, b, k1)
+	var looks atomic.Int64
+	asked, got := make(chan bool, 1), make(chan *Turn, 1)
+	go func() {
+		w, err := b.Begin(context.Background(), Ask{Print: k1.Print, MaxAge: time.Hour, Note: func(string) { asked <- true },
+			Again: func() (Print, error) {
+				n := min(looks.Add(1), 50) // ends one day, so that a mistake fails instead of hanging
+				return Print{Key: "n" + strconv.FormatInt(n, 10), What: "w"}, nil
+			}})
+		if err != nil {
+			t.Error(err)
+		}
+		got <- w
+	}()
+	<-asked
+	end(first)
+	w := <-got
+	defer end(w)
+	if n := looks.Load(); n != 1 {
+		t.Errorf("looked %d times before it ran", n)
 	}
 }
 

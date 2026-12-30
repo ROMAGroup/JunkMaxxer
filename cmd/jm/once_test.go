@@ -146,7 +146,7 @@ func TestOnce(t *testing.T) {
 	t.Setenv("ONCE_HELPER_WRITES", "")
 
 	t.Setenv("ONCE_HELPER_SLEEPS", "1m")
-	step("a check that is stopped", 10, 124, "", "-timeout", "3s")
+	step("a check that is stopped", 10, 124, "", "-timeout", "8s")
 	if out, _ := output(t, func() error { return cmdOnce([]string{"-stats"}) }); !strings.Contains(out, "10 ran") {
 		t.Errorf("-stats: %s", out)
 	}
@@ -167,7 +167,7 @@ func TestOnce(t *testing.T) {
 	if err := os.WriteFile(note+".slow", nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	step("a check that is stopped once", 13, 124, "", "-timeout", "3s")
+	step("a check that is stopped once", 13, 124, "", "-timeout", "8s")
 	if err := os.Remove(note + ".slow"); err != nil {
 		t.Fatal(err)
 	}
