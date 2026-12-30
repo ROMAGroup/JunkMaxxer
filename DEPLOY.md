@@ -96,7 +96,8 @@ These rules are in `internal/rules/deploy.go` and proved in Lean (`proofs/JunkMa
 
 ## Not tested yet
 
-A real cable or Wi-Fi install, a real ssh server, an install on Linux or macOS, a restart of the
+A real cable, a real ssh server, an install on Linux or macOS, a restart of the
 device, and a truly low-spec device. The stick has been used once on a second physical device
 (2026-12-21: Windows, 12 logical CPUs, 8 GB of RAM declared): installed, set up, service running.
+The same device was paired and updated over Wi-Fi (2026-12-22 and 2026-12-29).
 Everything else was run between two separate JunkMaxxer homes on one Windows 11 computer.
