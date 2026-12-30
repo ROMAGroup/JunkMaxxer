@@ -257,7 +257,7 @@ func TestWhenItCannotTellItSaysSo(t *testing.T) {
 	dir, l := project(t)
 	for _, argv := range [][]string{{"pytest", "--lf"}, {"sh", "-c", "cd x && pytest --stepwise"}, {"vitest", "--watch=true"},
 		{"jm", "check"}, {filepath.Join("bin", "jm.exe"), "bench"}, {"sh", "-c", "cd x; ./bin/jm check -strict"},
-		{"go", "run", "./cmd/jm", "check"}, {"no-such-program-here"}} {
+		{"go", "run", "./cmd/jm", "check"}, {"go", "run", "./cmd/jm/", "check"}, {"sh", "-c", "bin/jm.EXE check"}, {"no-such-program-here"}} {
 		if _, err := Take(Look{Dir: dir, Argv: argv}); !isUnsure(err) {
 			t.Errorf("%v: %v", argv, err)
 		}
@@ -457,25 +457,162 @@ func TestRememberedFiles(t *testing.T) {
 	mustDiffer(t, "damaged notes", l, before) // a.go still is another one
 }
 
-func TestLinks(t *testing.T) {
+// link makes a link to a folder: a symbolic one, or where that needs rights that this user has not, a
+// junction, which is what Windows tools such as pnpm use.
+func link(t *testing.T, to, at string) {
+	t.Helper()
+	if os.Symlink(to, at) == nil {
+		return
+	}
+	if out, err := exec.Command("cmd", "/c", "mklink", "/J", at, to).CombinedOutput(); err != nil {
+		t.Skipf("no links here: %v %s", err, out)
+	}
+}
+
+func TestLinkedFolders(t *testing.T) {
+	t.Run("another checkout's packages", func(t *testing.T) {
+		dir, l := project(t)
+		outside := t.TempDir()
+		put(t, outside, "mods/.package-lock.json", "1")
+		link(t, filepath.Join(outside, "mods"), filepath.Join(dir, "node_modules"))
+		before := take(t, l)
+		put(t, outside, "mods/x/index.js", "1") // the installer's list says what is there
+		if after := take(t, l); after.Key != before.Key {
+			t.Error("a file of an installed package counted")
+		}
+		put(t, outside, "mods/.package-lock.json", "2")
+		mustDiffer(t, "other packages behind the link", l, before)
+	})
+	t.Run("a folder outside", func(t *testing.T) {
+		dir, l := project(t)
+		outside := t.TempDir()
+		put(t, outside, "data/x.txt", "1")
+		link(t, filepath.Join(outside, "data"), filepath.Join(dir, "data"))
+		before := take(t, l)
+		put(t, outside, "data/x.txt", "2")
+		mustDiffer(t, "an edit behind the link", l, before)
+	})
+	t.Run("a folder inside a cache of the project", func(t *testing.T) {
+		dir, l := project(t)
+		put(t, dir, "target/CACHEDIR.TAG", "x")
+		put(t, dir, "target/fix/data.txt", "1")
+		link(t, filepath.Join(dir, "target", "fix"), filepath.Join(dir, "fixtures"))
+		before := take(t, l)
+		put(t, dir, "target/fix/data.txt", "2")
+		mustDiffer(t, "an edit behind the link", l, before)
+	})
+	t.Run("another folder of the project", func(t *testing.T) {
+		dir, l := project(t)
+		put(t, dir, "one/x", "same")
+		put(t, dir, "two/x", "same")
+		link(t, filepath.Join(dir, "one"), filepath.Join(dir, "current"))
+		before := take(t, l)
+		if err := os.Remove(filepath.Join(dir, "current")); err != nil {
+			t.Fatal(err)
+		}
+		link(t, filepath.Join(dir, "two"), filepath.Join(dir, "current"))
+		mustDiffer(t, "a link that leads elsewhere", l, before)
+	})
+	t.Run("the project itself", func(t *testing.T) {
+		dir, l := project(t)
+		link(t, dir, filepath.Join(dir, "sub", "self"))
+		before := take(t, l) // ends
+		put(t, dir, "a.go", "package a // x\n")
+		mustDiffer(t, "an edit", l, before)
+	})
+	t.Run("asked for with -with", func(t *testing.T) {
+		dir, l := project(t)
+		outside := t.TempDir()
+		put(t, outside, "mods/.package-lock.json", "1")
+		put(t, outside, "mods/dep/index.js", "1")
+		put(t, outside, "extra/y", "1")
+		link(t, filepath.Join(outside, "mods"), filepath.Join(dir, "mods"))
+		link(t, filepath.Join(outside, "mods"), filepath.Join(outside, "extra", "mods"))
+		l.With = []string{filepath.Join(outside, "extra")}
+		before := take(t, l)
+		put(t, outside, "mods/dep/index.js", "2")
+		mustDiffer(t, "an edit in a folder that was asked for", l, before)
+	})
+}
+
+func TestLinkedFiles(t *testing.T) {
 	dir, l := project(t)
 	outside := t.TempDir()
 	put(t, outside, "data", "1")
-	put(t, outside, "mods/.package-lock.json", "1")
 	if err := os.Symlink(filepath.Join(outside, "data"), filepath.Join(dir, "link")); err != nil {
 		t.Skipf("no links here: %v", err)
 	}
-	first := take(t, l)
-	put(t, outside, "data", "2")
-	mustDiffer(t, "an edit behind a link out of the project", l, first)
-	os.Remove(filepath.Join(dir, "link"))
-	// node_modules linked to that of the main checkout: what it leads to counts.
-	os.Symlink(filepath.Join(outside, "mods"), filepath.Join(dir, "node_modules"))
-	put(t, dir, ".gitignore", "node_modules\n")
 	before := take(t, l)
-	put(t, outside, "mods/.package-lock.json", "2")
-	if after := take(t, l); after.Key == before.Key {
-		t.Error("other packages behind the link did not count")
+	put(t, outside, "data", "2")
+	mustDiffer(t, "an edit behind the link", l, before)
+	os.Remove(filepath.Join(outside, "data"))
+	mustDiffer(t, "a link that leads nowhere", l, before)
+}
+
+// The other name of a file: Windows keeps an old size and time in this folder's own listing.
+func TestAnEditThroughAnotherHardLink(t *testing.T) {
+	dir, l := project(t)
+	l.Notes = t.TempDir()
+	up := filepath.Dir(dir)
+	put(t, up, "elsewhere.txt", "one\n")
+	in := filepath.Join(dir, "hard.txt")
+	if err := os.Link(filepath.Join(up, "elsewhere.txt"), in); err != nil {
+		t.Skip(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	os.Chtimes(in, old, old)
+	take(t, l)
+	before := take(t, l)
+	put(t, up, "elsewhere.txt", "two, and longer\n")
+	mustDiffer(t, "an edit through another hard link", l, before)
+}
+
+// Git sets GIT_DIR for the hooks it runs, and then calls the current folder the top of the project.
+func TestInsideAHook(t *testing.T) {
+	dir, l := project(t)
+	t.Setenv("GIT_DIR", filepath.Join(dir, ".git"))
+	l.Dir = filepath.Join(dir, "sub")
+	before := take(t, l)
+	put(t, dir, "a.go", "package a // edited\n")
+	mustDiffer(t, "an edit above the folder", l, before)
+	l.Dir = t.TempDir()
+	if _, err := Take(l); !isUnsure(err) {
+		t.Errorf("GIT_DIR, and no project here: %v", err)
+	}
+}
+
+func TestMemorable(t *testing.T) {
+	now := time.Now()
+	hour := now.Add(-time.Hour)
+	was := seen{Size: 5, At: hour.UnixNano()}
+	for _, c := range []struct {
+		what string
+		was  seen
+		size int64
+		at   time.Time
+		want bool
+	}{
+		{"nothing happened", was, 5, hour, true},
+		{"it grew while it was read", was, 6, hour, false},
+		{"it was written while it was read", was, 5, hour.Add(time.Nanosecond), false},
+		{"it was written just before", seen{Size: 5, At: now.Add(-time.Second).UnixNano()}, 5, now.Add(-time.Second), false},
+		{"its time lies ahead", seen{Size: 5, At: now.Add(time.Hour).UnixNano()}, 5, now.Add(time.Hour), false},
+	} {
+		if got := memorable(c.was, c.size, c.at, now); got != c.want {
+			t.Errorf("%s: %v", c.what, got)
+		}
+	}
+}
+
+func TestItSaysWhenItReadsMuch(t *testing.T) {
+	dir := t.TempDir()
+	for i := range 2001 {
+		put(t, dir, fmt.Sprintf("%d/%d", i%20, i), "")
+	}
+	told := 0
+	l := Look{Dir: dir, Argv: []string{"go", "version"}, Slow: func(files int, _ int64) { told = files }}
+	if take(t, l); told != 2001 {
+		t.Errorf("told %d", told)
 	}
 }
 

@@ -69,9 +69,15 @@ func cmdOnce(args []string) error {
 	if err == nil {
 		secret, err = store.Key(home)
 	}
+	told := false
 	look := func() (once.Print, error) {
 		return once.Take(once.Look{Dir: ".", Argv: argv, Env: os.Environ(), Raw: *x.raw, Commit: *commit, Ignore: ignore, With: with,
-			Notes: book.Dir(), Secret: secret})
+			Notes: book.Dir(), Secret: secret, Slow: func(files int, bytes int64) {
+				if !told {
+					fmt.Fprintf(os.Stderr, "jm: reading %d files (%d MB) to know them; later only what changed is read\n", files, bytes>>20)
+				}
+				told = true
+			}})
 	}
 	if err == nil {
 		print, err = look()

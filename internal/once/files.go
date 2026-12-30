@@ -43,11 +43,18 @@ type walker struct {
 	start   time.Time
 	old     map[string]seen
 	now     map[string]seen
-	linked  map[string]bool // folders outside the project that a link led to
+	linked  map[visit]bool // folders that a link led to
 	lines   []string
 	jobs    []job
 	files   int
 	depth   int
+	slow    func(files int, bytes int64)
+}
+
+// visit is a folder and what counted when it was read: another way of reading sees other files.
+type visit struct {
+	path string
+	h    how
 }
 
 type how int
@@ -61,8 +68,8 @@ const (
 // projectFiles describes every file that counts, one line each. notes is where the content that was
 // read is remembered ("" = nowhere).
 func projectFiles(root string, git bool, l Look, notes string) ([]string, error) {
-	w := &walker{root: root, git: git, ignored: map[string]bool{}, start: time.Now(), old: map[string]seen{},
-		now: map[string]seen{}, linked: map[string]bool{}}
+	w := &walker{root: root, git: git, ignored: map[string]bool{}, slow: l.Slow, start: time.Now(), old: map[string]seen{},
+		now: map[string]seen{}, linked: map[visit]bool{}}
 	if notes != "" {
 		_ = readJSON(notes, &w.old) // no notes: everything is read
 	}
@@ -171,7 +178,9 @@ func (w *walker) dir(rel, path string, h how) error {
 			err = w.folder(sub, full, h)
 		case e.Type().IsRegular():
 			var st fs.FileInfo
-			if st, err = e.Info(); err == nil {
+			// Not e.Info(): Windows updates the folder's own record of size and time late, for a file
+			// that is still open or was changed through another hard link.
+			if st, err = os.Lstat(full); err == nil {
 				err = w.file(sub, full, st)
 			}
 		default:
@@ -237,31 +246,41 @@ func (w *walker) link(rel, path string, h how) error {
 	if err != nil {
 		return err
 	}
-	here := inside(w.root, real)
-	if here {
+	name := filepath.ToSlash(real)
+	if inside(w.root, real) { // another worktree has it elsewhere
 		if to, err = filepath.Rel(w.root, real); err != nil {
 			return err
 		}
+		name = "<project>/" + filepath.ToSlash(to)
 	}
-	switch {
-	case st.Mode().IsRegular():
-		w.lines = append(w.lines, rel+" leads to a file")
+	w.lines = append(w.lines, rel+" leads to "+name)
+	if st.Mode().IsRegular() {
 		return w.file(rel, real, st)
-	case !st.IsDir():
-		return unsure("%s is not a file, a folder or a link to one", rel)
-	case here && h != all:
-		w.lines = append(w.lines, rel+" leads to "+filepath.ToSlash(to)) // which is read where it is
-		return nil
-	case w.linked[real]:
-		w.lines = append(w.lines, rel+" leads to "+filepath.ToSlash(real)+", see above")
-		return nil
 	}
-	w.linked[real] = true
-	w.lines = append(w.lines, rel+" leads out of the project")
-	if h == plain {
-		h = hidden // often another checkout's node_modules
+	if !st.IsDir() {
+		return unsure("%s is not a file, a folder or a link to one", rel)
+	}
+	// The folder is read through the link, also when it is in the project: where it is, it can be
+	// part of something that does not count.
+	v := visit{real, h}
+	if w.linked[v] {
+		return nil // the line of the other link to it stands for both
+	}
+	w.linked[v] = true
+	if h == plain { // its own .gitignore is not asked, so caches are known by their names
+		if line, ok := packages(real); ok { // another checkout's node_modules
+			w.lines = append(w.lines, rel+" "+line)
+			return nil
+		}
+		return w.dir(rel, real, hidden)
 	}
 	return w.folder(rel, real, h)
+}
+
+// memorable says whether size and time will show the next change of a file that was was before it
+// was read, and has this size and time after: it was not written meanwhile, nor just before.
+func memorable(was seen, size int64, at, start time.Time) bool {
+	return size == was.Size && at.UnixNano() == was.At && start.Sub(at) > settled
 }
 
 // read hashes what is not known yet, a few files at a time.
@@ -272,6 +291,9 @@ func (w *walker) read() error {
 	}
 	if total > mostBytes {
 		return unsure("there are %d MB to read; name folders that do not matter with -ignore", total>>20)
+	}
+	if w.slow != nil && len(w.jobs) > 2000 {
+		w.slow(len(w.jobs), total)
 	}
 	next := make(chan job)
 	var mu sync.Mutex
@@ -290,8 +312,7 @@ func (w *walker) read() error {
 				} else {
 					w.lines = append(w.lines, j.line+" "+sum)
 					j.was.Sum = sum
-					quiet := after.Size() == j.was.Size && after.ModTime().UnixNano() == j.was.At
-					if quiet && w.start.Sub(after.ModTime()) > settled {
+					if memorable(j.was, after.Size(), after.ModTime(), w.start) {
 						w.now[j.path] = j.was
 					}
 				}

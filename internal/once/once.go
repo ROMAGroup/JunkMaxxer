@@ -172,24 +172,31 @@ func (b Book) Begin(ctx context.Context, a Ask) (*Turn, error) {
 	t := &Turn{b: b, print: a.Print, token: token, stop: make(chan struct{})}
 	start := time.Now()
 	waitFor, waited := "", false
+	// moved looks at the project again before an answer is taken after a wait.
+	moved := func() (bool, error) {
+		if !waited || a.Again == nil {
+			return false, nil
+		}
+		now, err := a.Again()
+		if err != nil || now.Key == a.Print.Key {
+			return false, err
+		}
+		a.Print, t.print, waitFor = now, now, ""
+		return true, nil
+	}
 	for {
 		e, err := b.read(a.Print.Key)
 		if err != nil {
 			return nil, err
 		}
 		over := waitFor != "" && (e.Runner == nil || e.Runner.Token != waitFor || !e.running(time.Now()))
-		if over && a.Again != nil {
-			now, err := a.Again()
-			if err != nil {
-				return nil, err
-			}
-			if now.Key != a.Print.Key {
-				a.Print, t.print, waitFor = now, now, ""
-				continue
-			}
-		}
 		if over {
 			if e.Last != nil && e.Last.Token == waitFor {
+				if other, err := moved(); err != nil {
+					return nil, err
+				} else if other {
+					continue
+				}
 				t.Got, t.Shared, t.Waited = e.Last, true, time.Since(start)
 				_ = b.count(func(s *Stats) { s.Shared++; s.SavedSec += t.Got.WallSec })
 				return t, nil
@@ -216,6 +223,11 @@ func (b Book) Begin(ctx context.Context, a Ask) (*Turn, error) {
 			continue
 		}
 		if do == rules.OnceReuse {
+			if other, err := moved(); err != nil {
+				return nil, err
+			} else if other {
+				continue
+			}
 			t.Got, t.Waited = e.Pass, waitedFor(waited, start)
 			_ = b.count(func(s *Stats) { s.Reused++; s.SavedSec += t.Got.WallSec })
 			return t, nil

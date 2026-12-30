@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,8 +37,21 @@ func TestOnceHelper(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if os.Getenv("ONCE_HELPER_SLEEPS") != "" {
-		time.Sleep(time.Minute)
+	if long, err := time.ParseDuration(os.Getenv("ONCE_HELPER_SLEEPS")); err == nil {
+		time.Sleep(long)
+	}
+	if os.Getenv("ONCE_HELPER_LEAVES_A_CHILD") != "" {
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := exec.Command(exe, "-test.run=^TestOnceHelper$")
+		c.Dir = os.TempDir() // not in a folder that the test removes
+		c.Env = append(os.Environ(), "ONCE_HELPER_LEAVES_A_CHILD=", "ONCE_HELPER_SLEEPS=20s", "ONCE_HELPER_NOTE="+os.DevNull)
+		c.Stdout = os.Stdout // which keeps the output open
+		if err := c.Start(); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -122,18 +136,24 @@ func TestOnce(t *testing.T) {
 	step("so that it is known", 9, 0, "NOT RUN")
 	t.Setenv("ONCE_HELPER_WRITES", "")
 
-	t.Setenv("ONCE_HELPER_SLEEPS", "1")
+	t.Setenv("ONCE_HELPER_SLEEPS", "1m")
 	step("a check that is stopped", 10, 124, "", "-timeout", "3s")
 	if out, _ := output(t, func() error { return cmdOnce([]string{"-stats"}) }); !strings.Contains(out, "10 ran") {
 		t.Errorf("-stats: %s", out)
 	}
 	t.Setenv("ONCE_HELPER_SLEEPS", "")
 
+	// It said "passed", and something of it still runs: nobody knows how that ends.
+	t.Setenv("ONCE_HELPER_LEAVES_A_CHILD", "1")
+	step("a check that leaves a child", 11, 0, "")
+	step("is not known", 12, 0, "")
+	t.Setenv("ONCE_HELPER_LEAVES_A_CHILD", "")
+
 	// Trouble with the records is no reason not to run the check.
 	if err := os.WriteFile(filepath.Join(h, "key"), []byte("short"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	step("with a damaged key", 11, 0, "its result is not kept")
+	step("with a damaged key", 13, 0, "its result is not kept")
 }
 
 func TestOnceSaysWhatIsWrong(t *testing.T) {

@@ -21,15 +21,16 @@ import (
 
 // Look says what to take the fingerprint of.
 type Look struct {
-	Dir    string   // where the command runs
-	Argv   []string // the command
-	Env    []string // its environment, before JunkMaxxer adds its job limits
-	Raw    bool     // it runs without the job limits
-	Commit bool     // the commit and the tags matter too
-	Ignore []string // folders and files, relative to the top of the project, that do not matter
-	With   []string // files and folders, relative to Dir, that matter although they would not count
-	Notes  string   // folder to remember in what was read, so that the next look is quick ("" = none)
-	Secret []byte   // keys the hashes of environment values, which can be secrets
+	Dir    string                       // where the command runs
+	Argv   []string                     // the command
+	Env    []string                     // its environment, before JunkMaxxer adds its job limits
+	Raw    bool                         // it runs without the job limits
+	Commit bool                         // the commit and the tags matter too
+	Ignore []string                     // folders and files, relative to the top of the project, that do not matter
+	With   []string                     // files and folders, relative to Dir, that matter although they would not count
+	Slow   func(files int, bytes int64) // told before many files have to be read
+	Notes  string                       // folder to remember in what was read, so that the next look is quick ("" = none)
+	Secret []byte                       // keys the hashes of environment values, which can be secrets
 }
 
 // Print is the fingerprint: equal keys mean that everything looked at is equal.
@@ -111,6 +112,7 @@ func Take(l Look) (Print, error) {
 		if name, _, _ := strings.Cut(w, "="); stateful[name] {
 			return Print{}, unsure("%s makes the run depend on earlier runs, or never end", name)
 		}
+		w = strings.ToLower(strings.TrimRight(w, `/\`))
 		base := strings.TrimSuffix(w[strings.LastIndexAny(w, `/\`)+1:], ".exe")
 		if base == "jm" && (i == 0 || i+1 < len(words) && judges[words[i+1]]) { // not: go test ./cmd/jm
 			return Print{}, unsure("jm's own commands measure or judge, so they always run")
@@ -215,11 +217,18 @@ func envPrint(env []string, root string, fold bool, secret []byte) map[string]st
 	return out
 }
 
+var gitPlace = set("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX", "GIT_COMMON_DIR")
+
 func runGit(dir string, args ...string) ([]byte, error) {
 	c := exec.Command("git", append([]string{"-c", "core.fsmonitor=false", "-c", "core.quotepath=false"}, args...)...)
 	c.Dir = dir
 	// No lock on the index: somebody may be committing right now.
-	c.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
+	// Nor what a hook sets: it can name another repository or call a subfolder the project.
+	for _, kv := range append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C") {
+		if k, _, _ := strings.Cut(kv, "="); !gitPlace[strings.ToUpper(k)] {
+			c.Env = append(c.Env, kv)
+		}
+	}
 	var errb bytes.Buffer
 	c.Stderr = &errb
 	out, err := c.Output()
@@ -231,22 +240,18 @@ func runGit(dir string, args ...string) ([]byte, error) {
 
 // top finds the project: the folder around dir that Git manages, or else dir itself.
 func top(dir string) (root string, git bool, err error) {
-	if os.Getenv("GIT_DIR") != "" || os.Getenv("GIT_WORK_TREE") != "" {
-		out, err := runGit(dir, "rev-parse", "--show-toplevel")
-		if err != nil {
-			return "", false, unsure("GIT_DIR or GIT_WORK_TREE is set, and there is no project there: %v", err)
-		}
-		root, err = filepath.EvalSymlinks(filepath.FromSlash(strings.TrimRight(string(out), "\r\n")))
-		return root, true, err
-	}
 	for d := dir; ; d = filepath.Dir(d) {
 		if _, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
 			return d, true, nil
 		}
 		if d == filepath.Dir(d) {
-			return dir, false, nil
+			break
 		}
 	}
+	if os.Getenv("GIT_DIR") != "" || os.Getenv("GIT_WORK_TREE") != "" {
+		return "", false, unsure("GIT_DIR or GIT_WORK_TREE is set and there is no .git here, so jm cannot tell where the project ends")
+	}
+	return dir, false, nil
 }
 
 func inside(root, p string) bool {

@@ -30,13 +30,17 @@ It needs no setup and no knowledge of the language.
 | The environment | every variable, except those of the terminal and of the agent's session, and the place for temporary files |
 | Toolchains | place, size and time of the usual compilers and interpreters on `PATH`, and the files in which rustup, pyenv, mise and others choose a version |
 
-Not compared: folders that tools use as a cache, when Git ignores them (`__pycache__`,
-`.pytest_cache`, everything with a `CACHEDIR.TAG` in it), and empty folders.
+A folder that a link leads to is read through the link, wherever it is.
+
+Not compared: what tools keep for their own speed (`__pycache__`, `.pytest_cache`, everything with a
+`CACHEDIR.TAG` in it, `*.pyc`, `*.tsbuildinfo`), where Git ignores it, where there is no Git, or behind a
+link; empty folders; and how many jobs the check may use.
 
 If something cannot be told, the check runs and the last lines say why: more than 100,000 files, more
-than 512 MB to read, a file that cannot be read, or arguments such as `--lf` or `--watch`.
+than 512 MB to read, a file that cannot be read, a hook's `GIT_DIR` with no `.git` in sight, or arguments such as `--lf` or `--watch`.
 
-The first look reads every file. After that a file is read again only if its size or its time of change is another one.
+The first look reads every file, which takes a while in a large project; it says so. After that a file is
+read again only if its size or its time of change is another one.
 
 ## What is never reused
 
@@ -107,4 +111,14 @@ hours [followed no edit at all](https://github.com/justinlindh/human-in-the-loop
 jobs](https://github.com/Evan-Kim2028/workflow-skills/pull/233). In this project's own history, one
 agent working alone, it was 36 of 600 (6%). It pays most with several agents or worktrees.
 
-**Measured:** to be added before the merge.
+**Measured** 2026-12-29 and 30 on a Windows 11 PC with 24 threads that other programs kept at 100% CPU
+and short of RAM, so the numbers are rough, and from before the last changes to how files are looked at:
+
+| | |
+|---|---|
+| this repository, 229 files: first look, later looks | 1.6 s; 0.1 to 0.5 s |
+| 20,000 files of 8 KB: first look, later looks | 143 s; 1.6 and 4.4 s |
+| four agents that asked at once for a 26 s test run | one run |
+
+So the first look at a large project can cost more than a short check, once. **Not measured yet:** an
+idle machine and a low-spec one.

@@ -243,7 +243,7 @@ func TestFilesThatChangeDuringTheWait(t *testing.T) {
 // A run asked for with -fresh goes on beside another one, and neither takes the other's place.
 func TestTwoRunsBesideEachOther(t *testing.T) {
 	b := quick(t)
-	first := begin(t, b, k1)
+	begin(t, b, k1)
 	fresh := k1
 	fresh.Fresh = true
 	second := begin(t, b, fresh)
@@ -251,11 +251,48 @@ func TestTwoRunsBesideEachOther(t *testing.T) {
 	if e, err := b.read("k1"); err != nil || e.Runner == nil || e.Runner.Token != second.token {
 		t.Errorf("the first one's beat took the place: %+v, %v", e.Runner, err)
 	}
+}
+
+func TestTheEndOfOneRunLeavesTheOther(t *testing.T) {
+	b := quick(t)
+	beatEvery = time.Hour // a beat would write the second one in again
+	first := begin(t, b, k1)
+	fresh := k1
+	fresh.Fresh = true
+	second := begin(t, b, fresh)
 	if _, _, err := first.Finish(Result{Exit: 0}, &k1.Print); err != nil {
 		t.Fatal(err)
 	}
 	if e, err := b.read("k1"); err != nil || e.Runner == nil || e.Runner.Token != second.token {
 		t.Errorf("the first one's end removed the second: %+v, %v", e.Runner, err)
+	}
+}
+
+// Waiting for one run, it finds the pass of another. That is an answer after a wait too.
+func TestAnotherPassDuringTheWait(t *testing.T) {
+	b := quick(t)
+	first := begin(t, b, k1)
+	fresh := k1
+	fresh.Fresh = true
+	begin(t, b, fresh) // goes on, and is the one that is waited for
+	waiting := make(chan *Turn)
+	asked := make(chan bool, 1)
+	go func() {
+		w, err := b.Begin(context.Background(), Ask{Print: k1.Print, MaxAge: time.Hour, Note: func(string) { asked <- true },
+			Again: func() (Print, error) { return Print{Key: "k9", What: "w"}, nil }})
+		if err != nil {
+			t.Error(err)
+		}
+		waiting <- w
+	}()
+	<-asked
+	if _, _, err := first.Finish(Result{Exit: 0}, &k1.Print); err != nil {
+		t.Error(err)
+	}
+	w := <-waiting
+	defer end(w)
+	if w == nil || w.Got != nil {
+		t.Errorf("its files changed while it waited, and it got a result: %+v", w)
 	}
 }
 
