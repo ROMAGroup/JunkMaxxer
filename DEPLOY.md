@@ -68,7 +68,8 @@ picks by processor and is still made if one build is refused (it says which).
 
 It can also remove an installed JunkMaxxer later. The device then no longer answers `jm remote`, and
 `bin` and `service` in JunkMaxxer's folder there lack their programs; the scanner's history names them.
-Installing again brings it back, once the scanner allows it.
+Once the scanner allows it, install again and then run `jm daemon install -apply` there: on a device
+that was set up before, installing alone does not bring back a missing service.
 
 Do not switch the scanner off. Compare the file's SHA-256 with the one `jm deploy` prints for Wi-Fi
 (`certutil -hashfile jm.exe SHA256`), and report a false positive to the scanner's maker. The lasting
