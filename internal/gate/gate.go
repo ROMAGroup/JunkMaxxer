@@ -755,7 +755,8 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		return c
 	}
 	var passed, failed, skipped int
-	var failures, tail []string
+	var failures, tail []string // failures are a package and a test, as in ended
+	said := printed{}
 	pkgs := map[string]string{}
 	late := map[string]bool{}
 	ended := map[string]bool{} // package and test, for every test that reported how it ended
@@ -775,6 +776,12 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		}
 		if ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip" {
 			ended[ev.Package+" "+ev.Test] = true
+		}
+		if ev.Output != "" {
+			said.add(ev.Package+" "+ev.Test, ev.Output)
+		}
+		if ev.Action == "pass" || ev.Action == "skip" {
+			delete(said, ev.Package+" "+ev.Test)
 		}
 		switch {
 		case ev.Action == "build-output":
@@ -814,7 +821,7 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 	case err != nil || failed > 0 || len(failedPkgs) > 0:
 		c.Status = Fail
 		c.Summary = fmt.Sprintf("%d test(s) failed in %d package(s); %d passed", failed, len(failedPkgs), passed)
-		c.Details = append(failures, lastLines([]byte(strings.Join(tail, "\n")), 15)...)
+		c.Details = append(slices.Clone(failures), lastLines([]byte(strings.Join(tail, "\n")), 15)...)
 		for _, p := range failedPkgs {
 			why := ""
 			if late[p] {
@@ -822,6 +829,7 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 			}
 			c.Details = append(c.Details, "package failed: "+p+why)
 		}
+		c.Details = append(c.Details, said.explain(failures, failedPkgs)...)
 	case len(silent) > 0:
 		c.Status = Fail
 		c.Summary = fmt.Sprintf("Go reported a pass, but %d test(s) or package(s) never gave a result", len(silent))
@@ -839,6 +847,115 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		}
 	}
 	return c
+}
+
+// printed holds what the tests that have not passed printed, by package and test. A failure that does
+// not come back can be explained only by what it said the one time.
+type printed map[string]*lines
+
+// lines keeps the first and the last lines: a panic says what happened first, a test last.
+type lines struct {
+	first, last []string
+	left        int // how many between them are not kept
+	open        bool
+}
+
+const (
+	keptLines = 10 // of the first ones, and of the last ones
+	keptTests = 8
+	keptWidth = 300
+)
+
+func (p printed) add(key, out string) {
+	l := p[key]
+	if l == nil {
+		l = &lines{}
+		p[key] = l
+	}
+	for _, part := range strings.SplitAfter(out, "\n") {
+		text := strings.TrimRight(part, "\r\n")
+		if part == "" || !l.open && strings.HasPrefix(text, "=== ") {
+			continue // go test's own marks
+		}
+		l.put(text)
+		l.open = !strings.HasSuffix(part, "\n")
+	}
+}
+
+func (l *lines) put(text string) {
+	list := &l.first
+	if len(l.last) > 0 || len(l.first) == keptLines && !l.open {
+		list = &l.last
+	}
+	if n := len(*list); l.open && n > 0 { // the line goes on
+		(*list)[n-1] = clip((*list)[n-1] + clip(text))
+		return
+	}
+	*list = append(*list, clip(text))
+	if len(l.last) > keptLines {
+		l.last = slices.Delete(l.last, 0, 1)
+		l.left++
+	}
+}
+
+// clip shortens a line and takes out what could move the cursor of a terminal.
+func clip(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\t' {
+			return ' '
+		}
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s[:min(len(s), 4*keptWidth)], ""))
+	if r := []rune(s); len(r) > keptWidth {
+		return string(r[:keptWidth])
+	}
+	return s
+}
+
+// explain shows what the failed tests printed, and in a failed package those that never ended (out of
+// time, a panic, an exit). A package without a failed test also shows its own output. Each line is
+// marked: a test can print anything, also what looks like a line of this check.
+func (p printed) explain(failures, failedPkgs []string) (out []string) {
+	keys := slices.Clone(failures)
+	for _, pkg := range failedPkgs {
+		of := func(key string) bool { return strings.HasPrefix(key, pkg+" ") }
+		some := slices.ContainsFunc(failures, of)
+		var more []string
+		for key := range p {
+			if of(key) && !slices.Contains(failures, key) && !(some && key == pkg+" ") {
+				more = append(more, key)
+			}
+		}
+		slices.Sort(more) // the package's own comes first
+		keys = append(keys, more...)
+	}
+	shown := 0
+	for _, key := range keys {
+		l := p[key]
+		if l == nil || len(l.first) == 0 {
+			continue
+		}
+		if shown++; shown > keptTests {
+			continue
+		}
+		out = append(out, "printed by "+strings.TrimSpace(key)+":")
+		for _, s := range l.first {
+			out = append(out, "  | "+s)
+		}
+		if l.left > 0 {
+			out = append(out, fmt.Sprintf("  (%d lines not kept)", l.left))
+		}
+		for _, s := range l.last {
+			out = append(out, "  | "+s)
+		}
+	}
+	if shown > keptTests {
+		out = append(out, fmt.Sprintf("(%d more printed something; run them alone to see it)", shown-keptTests))
+	}
+	return out
 }
 
 var axiomLine = regexp.MustCompile(`^'([^']+)' (depends on axioms: \[([^\]]*)\]|does not depend on any axioms)`)

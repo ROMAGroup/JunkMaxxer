@@ -430,6 +430,8 @@ Verdicts: `PASS`, `FAIL`, or `INCOMPLETE` (nothing failed, but something could n
 
 Running the checks together is where time is saved: the receipt records both the wall time and the sum of the individual checks.
 
+A failed test is shown, and kept in the receipt, with the first and last 10 lines it printed, and so is one that never ended in a package that failed; 8 of them at most. These lines are marked with `|`, because a test can print anything.
+
 ## Measured / not measured
 
 **Measured (local, before the OS-removal refactor):** 320 MB / 5 chunks gzip run completed; resume skipped finished chunks; impossible-RAM manifest was refused with a blocker; output-ratio overshoot warning was emitted. Cross-compilation check result after the portable refactor: `44 built, 3 skipped, 0 failed` (`go run ./tools/dist`; android/386, android/amd64, android/arm skipped because those targets need an Android NDK C linker on this host).
