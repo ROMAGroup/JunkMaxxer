@@ -28,7 +28,7 @@ func TestMain(m *testing.M) {
 }
 
 // The child's program can be deleted once the test that needed the child is over. Only Windows
-// refuses that while it runs, so elsewhere this shows only that the child is told to stop.
+// refuses that while it runs, so elsewhere this shows only that the helper runs.
 func TestTheChildIsGoneWithItsTest(t *testing.T) {
 	self, err := os.Executable()
 	if err != nil {
@@ -44,6 +44,7 @@ func TestTheChildIsGoneWithItsTest(t *testing.T) {
 	}
 	t.Setenv("TMP", filepath.Join(t.TempDir(), "[x]")) // a folder whose name is also a pattern
 	t.Setenv("TMPDIR", os.Getenv("TMP"))
+	t.Setenv("GOTMPDIR", os.Getenv("TMP"))
 	if err := os.Mkdir(os.Getenv("TMP"), 0o700); err != nil {
 		t.Fatal(err)
 	}
