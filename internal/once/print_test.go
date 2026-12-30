@@ -2,21 +2,31 @@ package once
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-func git(t *testing.T, dir string, args ...string) {
-	t.Helper()
+func gitErr(dir string, args ...string) error {
 	c := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always"}, args...)...)
 	c.Dir = dir
 	if out, err := c.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
+		return fmt.Errorf("git %v: %w\n%s", args, err, out)
+	}
+	return nil
+}
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	if err := gitErr(dir, args...); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -31,19 +41,65 @@ func put(t *testing.T, dir, name, text string) {
 	}
 }
 
+// template is one repository that every test copies: starting git takes a second on a busy PC.
+var template = sync.OnceValues(func() (string, error) {
+	dir, err := os.MkdirTemp("", "jm-once-")
+	if err != nil {
+		return "", err
+	}
+	for name, text := range map[string]string{"a.go": "package a\n", "sub/b.go": "package b\n",
+		".gitignore": ".env\n/out/\n/node_modules/\n/target/\n__pycache__/\n/.venv/\n"} {
+		p := filepath.Join(dir, filepath.FromSlash(name))
+		if err := errors.Join(os.MkdirAll(filepath.Dir(p), 0o755), os.WriteFile(p, []byte(text), 0o644)); err != nil {
+			return dir, err
+		}
+	}
+	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"commit", "-q", "-m", "one"}} {
+		if err := gitErr(dir, args...); err != nil {
+			return dir, err
+		}
+	}
+	return dir, nil
+})
+
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if dir, _ := template(); dir != "" {
+		os.RemoveAll(dir)
+	}
+	os.Exit(code)
+}
+
 // project is a small repository with ignored files, and the look that a check in it would take.
 func project(t *testing.T) (string, Look) {
 	t.Helper()
 	if _, err := exec.LookPath("git"); err != nil {
 		t.Skip("needs git")
 	}
+	from, err := template()
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := filepath.Join(t.TempDir(), "p")
-	put(t, dir, "a.go", "package a\n")
-	put(t, dir, "sub/b.go", "package b\n")
-	put(t, dir, ".gitignore", ".env\n/out/\n/node_modules/\n/target/\n__pycache__/\n/.venv/\n")
-	git(t, dir, "init", "-q")
-	git(t, dir, "add", ".")
-	git(t, dir, "commit", "-q", "-m", "one")
+	err = filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(from, p)
+		if err != nil {
+			return err
+		}
+		if to := filepath.Join(dir, rel); d.IsDir() {
+			return os.MkdirAll(to, 0o755)
+		} else if raw, err := os.ReadFile(p); err != nil {
+			return err
+		} else {
+			return os.WriteFile(to, raw, 0o644)
+		}
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	return dir, Look{Dir: dir, Argv: []string{"git", "version"}, Env: []string{"A=1", "PWD=x"}}
 }
 
