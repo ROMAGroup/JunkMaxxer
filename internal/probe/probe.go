@@ -269,13 +269,65 @@ type DiskResult struct {
 	WriteMBs      float64 `json:"seq_write_mb_s"`       // includes the final fsync
 	ReadCachedMBs float64 `json:"seq_read_cached_mb_s"` // served from the OS file cache, not the device
 	FsyncMedianMs float64 `json:"fsync_median_ms"`
-	FsyncP95Ms    float64 `json:"fsync_p95_ms"`
+	FsyncP95Ms    float64 `json:"fsync_p95_ms"` // on a coarse clock: of group averages, see syncTimes
 	FsyncSamples  int     `json:"fsync_samples"`
 	Hint          string  `json:"hint"`
 }
 
+const (
+	syncSpan = 10 * time.Millisecond // how long a group of writes runs on a coarse clock
+	maxGroup = 4096                  // ends a group on a clock that does not move
+)
+
+// syncTimes returns n timings of one, in milliseconds.
+//
+// Where the clock moves in steps longer than one write takes, a write timed alone reads as zero or
+// as a whole step, whatever it took. Windows is such a place: steps of 0.3 to 10 ms were seen where
+// a write takes 0.55. There a timing is the average over a group of writes, from one step of the
+// clock to another, which is off by less than one write in the group. On a finer clock every write
+// is timed alone.
+func syncTimes(now func() time.Time, one func() error, n int) ([]float64, error) {
+	coarse := false
+	last := now()
+	for range 8 { // two readings in a row that are the same: the clock has steps
+		t := now()
+		coarse = coarse || t.Equal(last)
+		last = t
+	}
+	if coarse { // start at a step; the writes until then are not counted
+		for range maxGroup {
+			if err := one(); err != nil {
+				return nil, err
+			}
+			if t := now(); t.After(last) {
+				last = t
+				break
+			}
+		}
+	}
+	out := make([]float64, 0, n)
+	for range n {
+		var took time.Duration
+		writes := 0
+		for {
+			if err := one(); err != nil {
+				return nil, err
+			}
+			writes++
+			took = now().Sub(last)
+			if !coarse || took >= syncSpan || writes == maxGroup {
+				break
+			}
+		}
+		last = last.Add(took)
+		out = append(out, float64(took)/float64(writes)/float64(time.Millisecond))
+	}
+	return out, nil
+}
+
 // Disk writes sizeMB of incompressible data into a new file under dir, syncs it, reads it back, and
-// times fsyncs small 4 KiB writes. The file is removed before returning.
+// takes fsyncs timings of a small synced 4 KiB write (syncTimes). The file is removed before
+// returning.
 //
 // Limits, stated rather than hidden: the read-back comes from the OS file cache (a cold read would
 // need the cache purged, which JunkMaxxer never does). Some systems acknowledge fsync before data
@@ -325,18 +377,21 @@ func Disk(dir string, sizeMB, fsyncs int) (res DiskResult, err error) {
 	res.ReadCachedMBs = float64(sizeMB) / secs(time.Since(start))
 
 	small := block[:4096]
-	lat := make([]float64, 0, fsyncs)
-	for i := range fsyncs {
-		small[0] = byte(i)
-		off := int64(i%sizeMB) * mb
-		t := time.Now()
+	wrote := 0
+	lat, err := syncTimes(time.Now, func() error {
+		small[0] = byte(wrote)
+		off := int64(wrote%sizeMB) * mb
+		wrote++
 		if _, err := f.WriteAt(small, off); err != nil {
-			return res, fmt.Errorf("write: %w", err)
+			return fmt.Errorf("write: %w", err)
 		}
 		if err := f.Sync(); err != nil {
-			return res, fmt.Errorf("sync: %w", err)
+			return fmt.Errorf("sync: %w", err)
 		}
-		lat = append(lat, float64(time.Since(t).Microseconds())/1000)
+		return nil
+	}, fsyncs)
+	if err != nil {
+		return res, err
 	}
 	slices.Sort(lat)
 	res.FsyncMedianMs = lat[len(lat)/2]

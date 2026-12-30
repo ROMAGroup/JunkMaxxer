@@ -39,8 +39,10 @@ Other commands: `jm daemon start | stop | log | once | update` (`once` runs one 
 
 Every `interval_sec` (default 300, bounds 60–3600):
 
-1. **Sample.** One core hashes for 0.1 s; three small synced writes go to `JM_HOME`. Cost: about
-   0.15 s of one core per cycle, roughly 0.05% of one core at the default interval. No OS counters.
+1. **Sample.** One core hashes for 0.1 s; a small synced write to `JM_HOME` is timed three
+   times (on Windows each time is the average of a group of writes, because the clock there is too
+   coarse for one). Cost: under 0.2 s per cycle, under 0.07% of one core at the default interval.
+   No OS counters.
 2. **Detect** (`internal/watch`), against this machine's own history and JunkMaxxer's records:
 
    | Finding | Meaning | Mechanism |

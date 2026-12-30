@@ -3,9 +3,9 @@
 // findings. It changes nothing; internal/evolve decides what, if anything, to do about a finding.
 //
 // It follows the repo's measuring rule: no OS counters. The machine is judged by timing a tiny
-// piece of work (one core hashing for a tenth of a second, three small synced writes) against
-// this machine's own history. A cycle costs about 0.15 s of one core, so at the default five
-// minute interval the watcher uses roughly 0.05% of one core.
+// piece of work (one core hashing for a tenth of a second, a small synced write timed three times)
+// against this machine's own history. A cycle takes under 0.2 s, so at the default five minute
+// interval the watcher uses under 0.07% of one core.
 package watch
 
 import (
