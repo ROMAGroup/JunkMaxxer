@@ -286,7 +286,7 @@ const (
 // a write takes 0.55. So on a clock that shows steps, of any size, a timing is the average over a
 // group of writes that runs for syncSpan or more, from one step to another. The writes counted are
 // then off by less than one, or, where a write outlasts a step, the time by less than a step. One
-// write that takes syncSpan fills a group. On a clock that shows no steps every write is timed alone.
+// write that takes a step more than syncSpan fills a group. On a clock that shows no steps every write is timed alone.
 func syncTimes(now func() time.Time, one func() error, n int) ([]float64, error) {
 	coarse := false
 	last := now()

@@ -48,7 +48,7 @@ Every `interval_sec` (default 300, bounds 60–3600):
    | Finding | Meaning | Mechanism |
    |---|---|---|
    | `cpu-slowdown` | three samples in a row below 70% of the usual rate | thermal throttling, power saving, or contention |
-   | `disk-latency` | synced writes 3x slower than usual and over 2 ms, in three samples in a row (after an update that times them differently, only newer samples count as usual, so this pauses for 11 samples) | busy or degraded disk, swap activity |
+   | `disk-latency` | synced writes 3x slower than usual and over 2 ms, in three samples in a row (after an update that can time them differently, only newer samples count as usual: this pauses for 11 samples, and a disk that turns slow in the first few of them is not reported) | busy or degraded disk, swap activity |
    | `ram-budget-high` | `ram_budget_mb` above what the last pressure hardware test measured | jobs planned into swap |
    | `policy-missing`, `policy-unmeasured` | no budgets, or budgets nothing measured | governed runs fall back to 1 job, or run on a guess |
    | `bench-regression` | the latest label of a `jm bench` workload is >10% slower than its baseline | usually an over-tight job cap |

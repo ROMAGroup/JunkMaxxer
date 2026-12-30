@@ -114,6 +114,27 @@ func TestDiskLatencyComparesOnlyReadingsTimedTheSameWay(t *testing.T) {
 	}
 }
 
+// How a reading was timed has to survive the file: each cycle judges what it reads back.
+func TestDiskLatencyIsFoundInStoredSamples(t *testing.T) {
+	home := t.TempDir()
+	for i := range 12 {
+		h, err := History(home)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := Sample{Time: time.Unix(int64(1000+i*300), 0), CPUMBs: 300, FsyncMs: 0.5, CostMs: 150, FsyncBy: fsyncBy}
+		if i >= 9 {
+			s.FsyncMs = 25
+		}
+		if h, err = Record(home, h, s); err != nil {
+			t.Fatal(err)
+		}
+		if _, late := kinds(detectMachine(h))["disk-latency"]; late != (i == 11) {
+			t.Fatalf("sample %d: disk-latency %v", i+1, late)
+		}
+	}
+}
+
 func TestMeasureSaysHowItTimedTheDisk(t *testing.T) {
 	s, err := Measure(t.TempDir())
 	if err != nil || s.FsyncBy != fsyncBy || fsyncBy == 0 {
