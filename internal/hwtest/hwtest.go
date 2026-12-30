@@ -230,7 +230,7 @@ func Plan(cfg Config) ([]Phase, error) {
 				r, err := probe.Memory(c.sz.memMB)
 				return r, shrunk, err
 			}},
-		{Name: "disk", Measures: "disk I/O wait", Does: fmt.Sprintf("write, sync and re-read %d MB in the work folder; time %d small synced writes", sz.diskMB, sz.fsyncs),
+		{Name: "disk", Measures: "disk I/O wait", Does: fmt.Sprintf("write, sync and re-read %d MB in the work folder; take %d timings of a small synced write", sz.diskMB, sz.fsyncs),
 			EstSec: 2 + float64(sz.diskMB)/50, RAMMB: 2, DiskMB: int64(sz.diskMB),
 			run: func(c *runCtx) (any, []string, error) {
 				r, err := probe.Disk(c.work, c.sz.diskMB, c.sz.fsyncs)

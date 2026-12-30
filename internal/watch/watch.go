@@ -3,9 +3,9 @@
 // findings. It changes nothing; internal/evolve decides what, if anything, to do about a finding.
 //
 // It follows the repo's measuring rule: no OS counters. The machine is judged by timing a tiny
-// piece of work (one core hashing for a tenth of a second, three small synced writes) against
-// this machine's own history. A cycle costs about 0.15 s of one core, so at the default five
-// minute interval the watcher uses roughly 0.05% of one core.
+// piece of work (one core hashing for a tenth of a second, a small synced write timed three times)
+// against this machine's own history. A cycle takes about 0.17 s on a machine that is not busy,
+// so at the default five minute interval the watcher uses roughly 0.06% of one core.
 package watch
 
 import (
@@ -34,9 +34,10 @@ import (
 // Sample is one cycle's measurement.
 type Sample struct {
 	Time    time.Time `json:"time"`
-	CPUMBs  float64   `json:"cpu_mb_s"`        // one thread hashing
-	FsyncMs float64   `json:"fsync_median_ms"` // small synced write in JM_HOME
-	CostMs  int64     `json:"cost_ms"`         // what taking this sample cost
+	CPUMBs  float64   `json:"cpu_mb_s"`           // one thread hashing
+	FsyncMs float64   `json:"fsync_median_ms"`    // small synced write in JM_HOME
+	CostMs  int64     `json:"cost_ms"`            // what taking this sample cost
+	FsyncBy int       `json:"fsync_by,omitempty"` // how FsyncMs was timed, see fsyncBy
 }
 
 // Finding is one detected problem. Kind is stable and is what evolve keys on.
@@ -76,10 +77,14 @@ func samplesPath(home string) string { return filepath.Join(dir(home), "samples.
 // LogDir is where jm exec and jm bench put their logs.
 func LogDir() string { return filepath.Join(os.TempDir(), "junkmaxxer-logs") }
 
+// fsyncBy goes up when probe.Disk times small writes differently, because readings taken in two ways
+// can differ on an unchanged disk. 0: each write alone. 1: groups of writes on a clock with steps.
+const fsyncBy = 1
+
 // Measure takes one sample. The disk part writes 1 MB into JM_HOME/daemon and removes it.
 func Measure(home string) (Sample, error) {
 	start := time.Now()
-	s := Sample{Time: start.UTC()}
+	s := Sample{Time: start.UTC(), FsyncBy: fsyncBy}
 	if err := os.MkdirAll(dir(home), 0o700); err != nil {
 		return s, err
 	}
@@ -208,10 +213,13 @@ func detectMachine(hist []Sample) []Finding {
 		return nil
 	}
 	base, recent := hist[:len(hist)-streak], hist[len(hist)-streak:]
+	last := recent[len(recent)-1]
 	var cpu, fs []float64
 	for _, s := range base {
 		cpu = append(cpu, s.CPUMBs)
-		fs = append(fs, s.FsyncMs)
+		if s.FsyncBy == last.FsyncBy {
+			fs = append(fs, s.FsyncMs)
+		}
 	}
 	cpuBase, fsBase := median(cpu), median(fs)
 	// The fixed threshold (rules.Slow, the proved one) is necessary but not enough on a machine
@@ -219,12 +227,11 @@ func detectMachine(hist []Sample) []Finding {
 	// reading must also be lower than anything in this machine's own history. Three in a row
 	// below every earlier reading is not something ordinary scatter produces.
 	cpuFloor := slices.Min(cpu)
-	allSlow, allLate := true, true
+	allSlow, allLate := true, len(fs) >= minHistory // too few comparable readings say nothing
 	for _, s := range recent {
 		allSlow = allSlow && s.CPUMBs < cpuFloor && rules.Slow(int64(s.CPUMBs*1000), int64(cpuBase*1000), slowPct)
-		allLate = allLate && s.FsyncMs > fsBase*fsyncFactor && s.FsyncMs >= fsyncFloorMs
+		allLate = allLate && s.FsyncBy == last.FsyncBy && s.FsyncMs > fsBase*fsyncFactor && s.FsyncMs >= fsyncFloorMs
 	}
-	last := recent[len(recent)-1]
 	if allSlow {
 		out = append(out, Finding{Kind: "cpu-slowdown", Severity: "warn",
 			Summary: fmt.Sprintf("one core now does %.0f MB/s of hashing; this machine's usual is %.0f MB/s (%d samples in a row below %d%%)", last.CPUMBs, cpuBase, streak, slowPct),
