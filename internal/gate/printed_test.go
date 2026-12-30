@@ -100,17 +100,37 @@ func TestThePanicIsKept(t *testing.T) {
 		say(p, "a TestX", 40, "stack")
 		got := p.explain(nil, []string{"a"})
 		i := slices.Index(got, "  | panic: boom")
-		if i < 0 || got[i+1] != "  | stack 0" || got[i+keptLines-1] != "  | stack 8" || got[len(got)-1] != "  | stack 39" || len(got) > 3+3*keptLines {
+		if i < 0 || got[i+1] != "  | stack 0" || !slices.Contains(got, "  | stack 8") || got[len(got)-1] != "  | stack 39" || len(got) > 3+3*keptLines {
 			t.Errorf("%d lines before: %q", before, got)
 		}
 	}
-	// A test that only talks of one does not hide the real one after it.
+	// A test that only talks of one hides neither the real one after it nor why it failed.
+	for _, at := range []int{1, 20} {
+		p := printed{}
+		say(p, "a TestX", at, "recovered panic: case")
+		p.add("a TestX", "got 3, want 4\n")
+		say(p, "a TestX", 22-at, "recovered panic: case")
+		if got := p.explain([]string{"a TestX"}, []string{"a"}); !slices.Contains(got, "  | got 3, want 4") {
+			t.Errorf("after %d: %q", at, got)
+		}
+	}
 	p := printed{}
-	p.add("a TestX", "panic: a word\n")
-	say(p, "a TestX", 40, "step")
-	p.add("a TestX", "fatal error: boom\n")
-	if got := p.explain(nil, []string{"a"}); !slices.Contains(got, "  | fatal error: boom") || !slices.Contains(got, "  (41 lines not kept)") {
+	say(p, "a TestX", 40, "panic: word")
+	p.add("a TestX", strings.Repeat("x", 500)+"fatal error: boom\n")
+	say(p, "a TestX", 40, "stack")
+	got := p.explain(nil, []string{"a"})
+	if !slices.Contains(got, "  | fatal error: boom") || !slices.Contains(got, "  | panic: word 0") {
 		t.Errorf("%q", got)
+	}
+	// Shown and not kept are all there were: 40 words, the long line in two, 40 of the stack.
+	sum := 0
+	for _, s := range got[1:] {
+		n := 1
+		fmt.Sscanf(s, "  (%d lines not kept)", &n)
+		sum += n
+	}
+	if sum != 82 {
+		t.Errorf("%d lines in all: %q", sum, got)
 	}
 }
 
@@ -119,33 +139,48 @@ func TestALineWithoutAnEndDoesNotGrow(t *testing.T) {
 	for range 1000 {
 		p.add("a TestX", strings.Repeat("x", 1000))
 	}
-	if l := p["a TestX"]; len(l.first) != 1 || len(l.first[0]) != keptWidth {
-		t.Errorf("%d lines, the first of %d", len(l.first), len(l.first[0]))
+	if l := p["a TestX"]; len(l.first) != 1 || len(l.now.text) != keptWidth {
+		t.Errorf("%d lines, the latest of %d", len(l.first), len(l.now.text))
 	}
 	p.add("a TestY", "=== want\n=== RUN   TestY\n")
-	if l := p["a TestY"]; !slices.Equal(l.first, []string{"=== want"}) {
-		t.Errorf("%q", l.first)
+	if got := p["a TestY"].show(); !slices.Equal(got, []string{"  | === want"}) {
+		t.Errorf("%q", got)
 	}
 }
 
-func TestATestThatHangsIsNotCrowdedOut(t *testing.T) {
+func TestNoKindOfFailureCrowdsOutTheOthers(t *testing.T) {
 	p := printed{}
-	var failures []string
+	var failures, pkgs []string
 	for i := range 20 {
-		key := fmt.Sprintf("a TestF/%d", i)
-		p.add(key, "said\n")
-		failures = append(failures, key)
+		failures = append(failures, fmt.Sprintf("a TestF/%d", i))
+		pkgs = append(pkgs, fmt.Sprintf("b%02d", i))
+		p.add(failures[i], "said\n")
+		p.add(pkgs[i]+" ", "FAIL [build failed]\n")
+		p.add(fmt.Sprintf("z TestHangs%02d", i), "waits\n")
 	}
-	p.add("a TestHangs", "waits\n")
 	p.add("a ", "FAIL\n")
 	p.add("ab TestOther", "of a package that passed\n")
-	got := p.explain(failures, []string{"a"})
-	if got[0] != "printed by a TestHangs:" || slices.Contains(got, "  | FAIL") || strings.Contains(strings.Join(got, "\n"), "TestOther") {
+	heads := func() (out []string) {
+		for _, s := range p.explain(failures, append(pkgs, "a", "z")) {
+			if name, ok := strings.CutPrefix(s, "printed by "); ok {
+				out = append(out, strings.TrimSuffix(name, ":"))
+			}
+		}
+		return out
+	}
+	want := []string{"z TestHangs00", "z TestHangs01", "z TestHangs02", "z TestHangs03", "b00", "b01", "a TestF/0", "a TestF/1"}
+	if got := heads(); !slices.Equal(got, want) {
 		t.Errorf("%q", got)
 	}
-	// Unless the package itself panicked, as TestMain can after a failed test.
+	// A package's own output is of use next to a failed test only if it panicked, as TestMain can.
 	p.add("a ", "panic: in TestMain\n")
-	if got := p.explain(failures, []string{"a"}); !slices.Contains(got, "  | panic: in TestMain") {
+	if got := heads(); got[4] != "a" {
+		t.Errorf("%q", got)
+	}
+}
+
+func TestTheOutputOfToolsIsCleaned(t *testing.T) {
+	if got := lastLines([]byte("gone\n\x1b[31mred\r\n\u202e∀ x\n"), 2); !slices.Equal(got, []string{"[31mred", "∀ x"}) {
 		t.Errorf("%q", got)
 	}
 }
@@ -164,7 +199,9 @@ func TestManyFailuresDoNotFillTheReport(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 	// Without a failed test the package's own output is all there is.
-	if got := p.explain(nil, []string{"a"}); got[0] != "printed by a:" || got[1] != "  | FAIL" {
+	p = printed{}
+	p.add("a ", "FAIL\n")
+	if got := p.explain(nil, []string{"a"}); !slices.Equal(got, []string{"printed by a:", "  | FAIL"}) {
 		t.Errorf("%q", got)
 	}
 }

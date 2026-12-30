@@ -854,16 +854,21 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 // not come back can be explained only by what it said the one time.
 type printed map[string]*lines
 
-// lines keeps the first and the last lines, and between them how the latest panic began.
+// lines keeps the first and the last lines, and how the latest panic began, each for itself: a test
+// that only talks of panics must not push out why it failed.
 type lines struct {
-	first, why, last []string
-	before, after    int       // how many are not kept before and after why
-	at               *[]string // where the latest line went
-	open             bool      // and whether it goes on
+	first, last, why []*line // a line can be in several
+	now              *line
+	open             bool // now goes on
+}
+
+type line struct {
+	number int
+	text   string
 }
 
 const (
-	keptLines = 10 // of first, why and last each
+	keptLines = 10 // of first, last and why each
 	keptTests = 8
 	keptWidth = 300
 )
@@ -887,33 +892,51 @@ func (p printed) add(key, out string) {
 	}
 }
 
+var panics = regexp.MustCompile(`panic: |fatal error: `)
+
 func (l *lines) put(text string) {
-	panics := strings.Contains(text, "panic: ") || strings.Contains(text, "fatal error: ")
-	switch {
-	case panics && (len(l.why) == 0 || len(l.why) == keptLines):
-		l.before += len(l.why) + l.after + len(l.last)
-		l.why, l.last, l.after = nil, nil, 0
-		l.at = &l.why
-	case l.open:
-		end := &(*l.at)[len(*l.at)-1]
-		*end = clip(*end + clip(text))
+	at := panics.FindStringIndex(text)
+	if at != nil && at[0] > keptWidth/2 { // it would be cut off with the end of a long line
+		l.put(text[:at[0]])
+		l.open = false
+		l.put(text[at[0]:])
 		return
-	case len(l.why) > 0 && len(l.why) < keptLines:
-		l.at = &l.why
-	case len(l.why) == 0 && len(l.first) < keptLines:
-		l.at = &l.first
-	default:
-		l.at = &l.last
 	}
-	*l.at = append(*l.at, clip(text))
-	if len(l.last) > keptLines {
+	if l.open && at == nil {
+		l.now.text = clip(l.now.text + clip(text))
+		return
+	}
+	n := 1
+	if l.now != nil {
+		n = l.now.number + 1
+	}
+	l.now = &line{n, clip(text)}
+	if len(l.first) < keptLines {
+		l.first = append(l.first, l.now)
+	}
+	if l.last = append(l.last, l.now); len(l.last) > keptLines {
 		l.last = slices.Delete(l.last, 0, 1)
-		if len(l.why) > 0 {
-			l.after++
-		} else {
-			l.before++
-		}
 	}
+	if at != nil && len(l.why) == keptLines {
+		l.why = nil
+	}
+	if (at != nil || len(l.why) > 0) && len(l.why) < keptLines {
+		l.why = append(l.why, l.now)
+	}
+}
+
+// show puts the kept lines in order and says how many are missing between them.
+func (l *lines) show() (out []string) {
+	all := slices.Concat(l.first, l.why, l.last)
+	slices.SortStableFunc(all, func(a, b *line) int { return a.number - b.number })
+	before := 0
+	for _, x := range slices.Compact(all) {
+		if left := x.number - before - 1; left > 0 {
+			out = append(out, fmt.Sprintf("  (%d lines not kept)", left))
+		}
+		out, before = append(out, "  | "+x.text), x.number
+	}
+	return out
 }
 
 // clip shortens a line and takes out what could move the cursor of a terminal or turn the text round.
@@ -942,37 +965,30 @@ func (p printed) explain(failures, failedPkgs []string) (out []string) {
 		pkg, _, _ := strings.Cut(key, " ")
 		failed[key], some[pkg] = true, true
 	}
-	var open []string
+	var hung, own []string
 	for key, l := range p {
 		pkg, test, _ := strings.Cut(key, " ")
-		if slices.Contains(failedPkgs, pkg) && !failed[key] && (test != "" || !some[pkg] || len(l.why) > 0) {
-			open = append(open, key)
+		switch {
+		case !slices.Contains(failedPkgs, pkg) || failed[key]:
+		case test != "":
+			hung = append(hung, key)
+		case !some[pkg] || len(l.why) > 0:
+			own = append(own, key)
 		}
 	}
-	slices.Sort(open) // a package's own comes before its tests
-	// Neither kind may take all the places.
-	n := min(len(open), keptTests/2)
+	slices.Sort(hung)
+	slices.Sort(own)
+	// No kind may take all the places.
+	h, o := min(len(hung), keptTests/2), min(len(own), keptTests/4)
 	shown := 0
-	for _, key := range slices.Concat(open[:n], failures, open[n:]) {
+	for _, key := range slices.Concat(hung[:h], own[:o], failures, hung[h:], own[o:]) {
 		l := p[key]
-		if l == nil || l.at == nil {
+		if l == nil || l.now == nil {
 			continue
 		}
-		if shown++; shown > keptTests {
-			continue
+		if shown++; shown <= keptTests {
+			out = append(append(out, "printed by "+clip(strings.TrimSpace(key))+":"), l.show()...)
 		}
-		out = append(out, "printed by "+clip(strings.TrimSpace(key))+":")
-		show := func(list []string, left int) {
-			for _, s := range list {
-				out = append(out, "  | "+s)
-			}
-			if left > 0 {
-				out = append(out, fmt.Sprintf("  (%d lines not kept)", left))
-			}
-		}
-		show(l.first, l.before)
-		show(l.why, l.after)
-		show(l.last, 0)
 	}
 	if shown > keptTests {
 		out = append(out, fmt.Sprintf("(%d more printed something; run them alone to see it)", shown-keptTests))
