@@ -172,7 +172,7 @@ func (b Book) Begin(ctx context.Context, a Ask) (*Turn, error) {
 	t := &Turn{b: b, print: a.Print, token: token, stop: make(chan struct{})}
 	start := time.Now()
 	waitFor, waited := "", false
-	// moved looks at the project again before an answer is taken after a wait.
+	// moved looks at the project again after a wait, before an answer is taken or a run begins.
 	moved := func() (bool, error) {
 		if !waited || a.Again == nil {
 			return false, nil
@@ -205,6 +205,11 @@ func (b Book) Begin(ctx context.Context, a Ask) (*Turn, error) {
 		}
 		do := decide(e, a)
 		if do == rules.OnceRun { // look again under the lock: only one may start
+			if other, err := moved(); err != nil {
+				return nil, err
+			} else if other {
+				continue
+			}
 			err := change(b, a.Print.Key, func(e *entry) {
 				if do = decide(*e, a); do == rules.OnceRun {
 					t.Shaky = e.Shaky

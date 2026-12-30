@@ -535,6 +535,18 @@ func TestLinkedFolders(t *testing.T) {
 	})
 }
 
+func TestAnIgnoreBelowOneOfTwoLinks(t *testing.T) {
+	dir, l := project(t)
+	outside := t.TempDir()
+	put(t, outside, "gen/x.txt", "1")
+	link(t, outside, filepath.Join(dir, "aaa"))
+	link(t, outside, filepath.Join(dir, "bbb"))
+	l.Ignore = []string{"aaa/gen"}
+	before := take(t, l)
+	put(t, outside, "gen/x.txt", "2")
+	mustDiffer(t, "an edit behind the other link", l, before)
+}
+
 func TestLinkedFiles(t *testing.T) {
 	dir, l := project(t)
 	outside := t.TempDir()
@@ -579,6 +591,18 @@ func TestInsideAHook(t *testing.T) {
 	if _, err := Take(l); !isUnsure(err) {
 		t.Errorf("GIT_DIR, and no project here: %v", err)
 	}
+}
+
+// A hook can also name another index. By that one, no file here is tracked, and a tracked file in a
+// folder with a cache's name would be taken for a part of the cache.
+func TestAnotherIndex(t *testing.T) {
+	dir, l := project(t)
+	put(t, dir, "__pycache__/kept.txt", "1")
+	git(t, dir, "add", "-f", "__pycache__/kept.txt")
+	t.Setenv("GIT_INDEX_FILE", filepath.Join(t.TempDir(), "none"))
+	before := take(t, l)
+	put(t, dir, "__pycache__/kept.txt", "2")
+	mustDiffer(t, "an edit of a tracked file", l, before)
 }
 
 func TestMemorable(t *testing.T) {

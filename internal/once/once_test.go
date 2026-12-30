@@ -268,6 +268,29 @@ func TestTheEndOfOneRunLeavesTheOther(t *testing.T) {
 	}
 }
 
+// The run it waited for ended without a result. Its own run is about the files as they are now.
+func TestItsOwnRunAfterAWait(t *testing.T) {
+	b := quick(t)
+	first := begin(t, b, k1)
+	waiting := make(chan *Turn)
+	asked := make(chan bool, 1)
+	go func() {
+		w, err := b.Begin(context.Background(), Ask{Print: k1.Print, MaxAge: time.Hour, Note: func(string) { asked <- true },
+			Again: func() (Print, error) { return Print{Key: "k9", What: "w"}, nil }})
+		if err != nil {
+			t.Error(err)
+		}
+		waiting <- w
+	}()
+	<-asked
+	end(first)
+	w := <-waiting
+	defer end(w)
+	if w == nil || w.Got != nil || w.Print().Key != "k9" {
+		t.Errorf("runs for the files as they were before the wait: %+v", w)
+	}
+}
+
 // Waiting for one run, it finds the pass of another. That is an answer after a wait too.
 func TestAnotherPassDuringTheWait(t *testing.T) {
 	b := quick(t)

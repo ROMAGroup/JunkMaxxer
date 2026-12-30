@@ -40,6 +40,9 @@ func TestOnceHelper(t *testing.T) {
 	if long, err := time.ParseDuration(os.Getenv("ONCE_HELPER_SLEEPS")); err == nil {
 		time.Sleep(long)
 	}
+	if _, err := os.Stat(note + ".slow"); err == nil {
+		time.Sleep(time.Minute)
+	}
 	if os.Getenv("ONCE_HELPER_LEAVES_A_CHILD") != "" {
 		exe, err := os.Executable()
 		if err != nil {
@@ -149,11 +152,22 @@ func TestOnce(t *testing.T) {
 	step("is not known", 12, 0, "")
 	t.Setenv("ONCE_HELPER_LEAVES_A_CHILD", "")
 
+	// Stopped for the time it took, which says nothing about the files: no failure to remember.
+	save("a.txt", "4")
+	if err := os.WriteFile(note+".slow", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	step("a check that is stopped once", 13, 124, "", "-timeout", "3s")
+	if err := os.Remove(note + ".slow"); err != nil {
+		t.Fatal(err)
+	}
+	step("and passes the next time", 14, 0, "passed, and on record")
+
 	// Trouble with the records is no reason not to run the check.
 	if err := os.WriteFile(filepath.Join(h, "key"), []byte("short"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	step("with a damaged key", 13, 0, "its result is not kept")
+	step("with a damaged key", 15, 0, "its result is not kept")
 }
 
 func TestOnceSaysWhatIsWrong(t *testing.T) {

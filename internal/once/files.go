@@ -266,7 +266,9 @@ func (w *walker) link(rel, path string, h how) error {
 	if w.linked[v] {
 		return nil // the line of the other link to it stands for both
 	}
-	w.linked[v] = true
+	// With an -ignore below this link, not everything behind it is read here, so another link to the
+	// same folder has to be read too.
+	w.linked[v] = !slices.ContainsFunc(w.skip, func(i string) bool { return strings.HasPrefix(i, rel+"/") })
 	if h == plain { // its own .gitignore is not asked, so caches are known by their names
 		if line, ok := packages(real); ok { // another checkout's node_modules
 			w.lines = append(w.lines, rel+" "+line)
