@@ -1,0 +1,299 @@
+package once
+
+import (
+	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+func git(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	c := exec.Command("git", append([]string{"-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always"}, args...)...)
+	c.Dir = dir
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func put(t *testing.T, dir, name, text string) {
+	t.Helper()
+	p := filepath.Join(dir, filepath.FromSlash(name))
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// project is a small repository with ignored files, and the look that a check in it would take.
+func project(t *testing.T) (string, Look) {
+	t.Helper()
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	dir := filepath.Join(t.TempDir(), "p")
+	put(t, dir, "a.go", "package a\n")
+	put(t, dir, "sub/b.go", "package b\n")
+	put(t, dir, ".gitignore", ".env\n/out/\n/node_modules/\n/target/\n__pycache__/\n/.venv/\n")
+	git(t, dir, "init", "-q")
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-q", "-m", "one")
+	return dir, Look{Dir: dir, Argv: []string{"git", "version"}, Env: []string{"A=1", "PWD=x"}}
+}
+
+func take(t *testing.T, l Look) Print {
+	t.Helper()
+	p, err := Take(l)
+	if err != nil {
+		t.Fatalf("no fingerprint: %v", err)
+	}
+	return p
+}
+
+func TestWhatMattersChangesTheKey(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, dir string, l *Look){
+		"an edit":             func(t *testing.T, d string, _ *Look) { put(t, d, "a.go", "package a // x\n") },
+		"an edit in a folder": func(t *testing.T, d string, _ *Look) { put(t, d, "sub/b.go", "package c\n") },
+		"a staged edit": func(t *testing.T, d string, _ *Look) {
+			put(t, d, "a.go", "package a // x\n")
+			git(t, d, "add", ".")
+		},
+		"a new file":     func(t *testing.T, d string, _ *Look) { put(t, d, "new.go", "package a\n") },
+		"a deleted file": func(t *testing.T, d string, _ *Look) { os.Remove(filepath.Join(d, "a.go")) },
+		"a file that Git was told not to look at": func(t *testing.T, d string, _ *Look) {
+			git(t, d, "update-index", "--assume-unchanged", "a.go")
+			put(t, d, "a.go", "package a // x\n")
+		},
+		"a skipped file that is there": func(t *testing.T, d string, _ *Look) {
+			git(t, d, "update-index", "--skip-worktree", "a.go")
+			put(t, d, "a.go", "package a // x\n")
+		},
+		"an ignored .env":             func(t *testing.T, d string, _ *Look) { put(t, d, ".env", "K=1\n") },
+		"a file in an ignored folder": func(t *testing.T, d string, _ *Look) { put(t, d, "out/data.json", "{}\n") },
+		"a cache's file asked for": func(t *testing.T, d string, l *Look) {
+			put(t, d, "__pycache__/x", "1")
+			l.With = []string{"__pycache__/x"}
+		},
+		"installed packages": func(t *testing.T, d string, _ *Look) { put(t, d, "node_modules/.package-lock.json", "{}") },
+		"an argument":        func(_ *testing.T, _ string, l *Look) { l.Argv = append(l.Argv, "--build-options") },
+		"the folder":         func(_ *testing.T, d string, l *Look) { l.Dir = filepath.Join(d, "sub") },
+		"a variable":         func(_ *testing.T, _ string, l *Look) { l.Env = []string{"A=2"} },
+		"a new variable":     func(_ *testing.T, _ string, l *Look) { l.Env = append(l.Env, "B=") },
+		"the command itself": func(_ *testing.T, _ string, l *Look) { l.Argv = []string{"go", "version"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, l := project(t)
+			before := take(t, l)
+			change(t, dir, &l)
+			if after := take(t, l); after.Key == before.Key {
+				t.Errorf("the key stayed the same after %s", name)
+			}
+		})
+	}
+}
+
+func TestWhatDoesNotMatterKeepsTheKey(t *testing.T) {
+	for name, change := range map[string]func(t *testing.T, dir string, l *Look){
+		"nothing": func(*testing.T, string, *Look) {},
+		"the same text written again": func(t *testing.T, d string, _ *Look) {
+			put(t, d, "a.go", "package a\n")
+			later := time.Now().Add(time.Hour)
+			os.Chtimes(filepath.Join(d, "a.go"), later, later)
+		},
+		"a commit without changes": func(t *testing.T, d string, _ *Look) {
+			git(t, d, "commit", "-q", "--allow-empty", "-m", "two")
+		},
+		"a new terminal": func(_ *testing.T, _ string, l *Look) { l.Env = []string{"A=1", "PWD=y", "CLAUDE_CODE_SESSION_ID=7"} },
+		"a tool's cache": func(t *testing.T, d string, _ *Look) { put(t, d, "sub/__pycache__/b.pyc", "1") },
+		"a tagged cache": func(t *testing.T, d string, _ *Look) {
+			put(t, d, "target/CACHEDIR.TAG", "x")
+			put(t, d, "target/o", "1")
+		},
+		"an empty ignored folder": func(t *testing.T, d string, _ *Look) { os.MkdirAll(filepath.Join(d, "out"), 0o755) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			dir, l := project(t)
+			before := take(t, l)
+			change(t, dir, &l)
+			if after := take(t, l); after.Key != before.Key {
+				t.Errorf("the key changed after %s: %s", name, before.Diff(after))
+			}
+		})
+	}
+}
+
+// Agents run the tests, commit, and run them again; or work in several worktrees of one project.
+func TestACommitAndAnotherWorktreeKeepTheKey(t *testing.T) {
+	dir, l := project(t)
+	put(t, dir, "a.go", "package a // new\n")
+	put(t, dir, "c/new.go", "package c\n")
+	put(t, dir, ".env", "K=1\n")
+	l.Env = append(l.Env, "HERE="+dir)
+	before := take(t, l)
+	git(t, dir, "add", ".")
+	git(t, dir, "commit", "-q", "-m", "two")
+	if after := take(t, l); after.Key != before.Key {
+		t.Errorf("committing changed the key: %s", before.Diff(after))
+	}
+	other := filepath.Join(t.TempDir(), "other")
+	git(t, dir, "worktree", "add", "-q", other)
+	l.Dir, l.Env = other, []string{"A=1", "HERE=" + take(t, Look{Dir: other, Argv: l.Argv}).Root}
+	if there := take(t, l); there.Key == before.Key {
+		t.Error("the other worktree has no .env, and yet the same key")
+	}
+	put(t, other, ".env", "K=1\n")
+	first := take(t, Look{Dir: dir, Argv: l.Argv})
+	if there := take(t, Look{Dir: other, Argv: l.Argv}); there.Key != first.Key {
+		t.Errorf("a worktree with the same files has another key: %s", first.Diff(there))
+	}
+}
+
+func TestIgnoreAndInstalledPackages(t *testing.T) {
+	dir, l := project(t)
+	l.Ignore = []string{"./out/"}
+	put(t, dir, "node_modules/.package-lock.json", "{}")
+	put(t, dir, ".venv/pyvenv.cfg", "version = 3")
+	put(t, dir, ".venv/lib/python3.12/site-packages/x-1.0.dist-info/METADATA", "x")
+	before := take(t, l)
+	put(t, dir, "out/report.xml", "<x/>")
+	put(t, dir, "node_modules/dep/index.js", "1") // the installer's own list says what is there
+	if after := take(t, l); after.Key != before.Key {
+		t.Errorf("an ignored folder counted: %s", before.Diff(after))
+	}
+	put(t, dir, ".venv/lib/python3.12/site-packages/y-2.0.dist-info/METADATA", "y")
+	if after := take(t, l); after.Key == before.Key {
+		t.Error("a newly installed Python package did not count")
+	}
+}
+
+func TestWithoutGit(t *testing.T) {
+	dir := t.TempDir()
+	put(t, dir, "a.txt", "1")
+	put(t, dir, "deep/b.txt", "1")
+	l := Look{Dir: dir, Argv: []string{"go", "version"}}
+	before := take(t, l)
+	if again := take(t, l); again.Key != before.Key {
+		t.Error("two looks at the same files differ")
+	}
+	put(t, dir, "deep/b.txt", "2")
+	if after := take(t, l); after.Key == before.Key {
+		t.Error("an edit did not count")
+	}
+	defer func(n int) { contentFiles = n }(contentFiles)
+	contentFiles = 1
+	if _, err := Take(l); !isUnsure(err) {
+		t.Errorf("too many files to compare: %v", err)
+	}
+}
+
+func isUnsure(err error) bool {
+	var u Unsure
+	return errors.As(err, &u)
+}
+
+func TestWhenItCannotTellItSaysSo(t *testing.T) {
+	dir, l := project(t)
+	for _, argv := range [][]string{{"pytest", "--lf"}, {"sh", "-c", "cd x && pytest --stepwise"}, {"vitest", "--watch=true"},
+		{"jm", "check"}, {filepath.Join("bin", "jm.exe"), "bench"}, {"no-such-program-here"}} {
+		if _, err := Take(Look{Dir: dir, Argv: argv}); !isUnsure(err) {
+			t.Errorf("%v: %v", argv, err)
+		}
+	}
+	// Far more files than it wants to look at.
+	defer func(n int) { mostFiles = n }(mostFiles)
+	mostFiles = 1
+	put(t, dir, "out/1", "")
+	put(t, dir, "out/2", "")
+	if _, err := Take(l); !isUnsure(err) {
+		t.Errorf("too many ignored files: %v", err)
+	}
+	mostFiles = 1000
+	inner := filepath.Join(dir, "inner")
+	put(t, inner, "x", "1")
+	git(t, inner, "init", "-q")
+	if _, err := Take(l); !isUnsure(err) {
+		t.Errorf("a repository inside the repository: %v", err)
+	}
+}
+
+func TestSubmodules(t *testing.T) {
+	lib, _ := project(t)
+	dir, l := project(t)
+	git(t, dir, "submodule", "add", "-q", lib, "lib")
+	git(t, dir, "commit", "-q", "-m", "lib")
+	before := take(t, l)
+	put(t, dir, "lib/a.go", "package a // changed\n")
+	if _, err := Take(l); !isUnsure(err) {
+		t.Errorf("a submodule with changes: %v", err)
+	}
+	git(t, filepath.Join(dir, "lib"), "commit", "-q", "-am", "moved")
+	if _, err := Take(l); !isUnsure(err) {
+		t.Errorf("a submodule at another commit: %v", err)
+	}
+	git(t, dir, "commit", "-q", "-am", "lib moved")
+	if after := take(t, l); after.Key == before.Key {
+		t.Error("a new commit of the submodule did not count")
+	}
+}
+
+func TestLinks(t *testing.T) {
+	dir, l := project(t)
+	outside := t.TempDir()
+	put(t, outside, "data", "1")
+	put(t, outside, "mods/.package-lock.json", "1")
+	if err := os.Symlink(filepath.Join(outside, "data"), filepath.Join(dir, "link")); err != nil {
+		t.Skipf("no links here: %v", err)
+	}
+	if _, err := Take(l); !isUnsure(err) {
+		t.Errorf("a link out of the project: %v", err)
+	}
+	os.Remove(filepath.Join(dir, "link"))
+	// node_modules linked to that of the main checkout: what it leads to counts.
+	os.Symlink(filepath.Join(outside, "mods"), filepath.Join(dir, "node_modules"))
+	put(t, dir, ".gitignore", "node_modules\n")
+	before := take(t, l)
+	put(t, outside, "mods/.package-lock.json", "2")
+	if after := take(t, l); after.Key == before.Key {
+		t.Error("other packages behind the link did not count")
+	}
+}
+
+func TestToolsArePartOfTheKey(t *testing.T) {
+	bin, ext := t.TempDir(), ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
+	put(t, bin, "node"+ext, "v1")
+	put(t, bin, "other"+ext, "v1")
+	list := func(path string) string { return strings.Join(onPath(path, os.Getenv("PATHEXT")), "\n") }
+	one := list(bin)
+	if strings.Count(one, "node ") != 1 || strings.Contains(one, "other") {
+		t.Fatalf("found: %q", one)
+	}
+	second := t.TempDir()
+	put(t, second, "node"+ext, "hidden behind the first")
+	if both := list(bin + string(os.PathListSeparator) + second); both != one {
+		t.Errorf("the second node on PATH is not the one that runs: %q", both)
+	}
+	put(t, bin, "node"+ext, "v2 longer")
+	if list(bin) == one {
+		t.Error("another version of a tool did not count")
+	}
+}
+
+// The environment can hold secrets, and records lie on disk.
+func TestNoValueIsStored(t *testing.T) {
+	e := envPrint([]string{"API_KEY=hunter2hunter2"}, "/p", []byte("k"))
+	if len(e) != 1 || strings.Contains(e["API_KEY"], "hunter2") {
+		t.Errorf("stored %v", e)
+	}
+	if f := envPrint([]string{"API_KEY=hunter2hunter2"}, "/p", []byte("another")); f["API_KEY"] == e["API_KEY"] {
+		t.Error("the hash does not depend on this machine's key, so it could be looked up")
+	}
+}

@@ -81,6 +81,10 @@ func TestVectors(t *testing.T) {
 			got = ShareJobs(in[0], in[1], in[2], in[3], in[4], in[5] == 1, in[6] == 1)
 		case "shareMB":
 			got = ShareMB(in[0], in[1], in[2])
+		case "onceNext":
+			got = OnceNext(in[0] == 1, in[1] == 1, in[2] == 1, in[3] == 1, in[4], in[5])
+		case "onceKeep":
+			got = b2n(OnceKeep(in[0] == 1, in[1] == 1))
 		default:
 			t.Fatalf("line %d: no Go function is wired to %q", n, v.F)
 		}
@@ -94,7 +98,7 @@ func TestVectors(t *testing.T) {
 	}
 	for _, f := range []string{"jobs", "admit", "clamp", "keep", "slow", "throttle", "leaseLive", "agentMayRun",
 		"chunks", "chunkLen", "chunkOK", "retry", "installNext", "sessionNext",
-		"remoteMay", "writeOK", "remotePause", "shareJobs", "shareMB"} {
+		"remoteMay", "writeOK", "remotePause", "shareJobs", "shareMB", "onceNext", "onceKeep"} {
 		if seen[f] == 0 {
 			t.Errorf("no vectors for %s: the file was cut down", f)
 		}

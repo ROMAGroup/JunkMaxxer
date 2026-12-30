@@ -79,6 +79,8 @@ Keep the judged away from the judge
 
 Run builds and tests
   jm exec [flags] -- <cmd> ...                governed run: capped jobs, full log to a file, tail + diagnosis
+  jm once [flags] -- <check> ...              the same for a check: not run again while nothing changed since it passed,
+                                              and run one time when several ask at once (-fresh runs it; -stats; -clear)
   jm env [-jobs N] [-shell sh|ps|cmd]         the job/thread caps exec applies, to use in your own shell
   jm tune -name N -- <cmd> ...                find the job count this workload really wants; then -profile N
   jm bench -name N [-label L] [-n 3] -- <cmd> measure a workload into a before/after ledger
@@ -118,6 +120,7 @@ func commands() map[string]func([]string) error {
 		"directive": cmdDirective,
 		"env":       cmdEnv,
 		"exec":      cmdExec,
+		"once":      cmdOnce,
 		"bench":     cmdBench,
 		"cache":     cmdCache,
 		"probe":     cmdProbe,

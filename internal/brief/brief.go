@@ -97,6 +97,7 @@ func Build(home string, perJobMB int64) Report {
 			"jm context         -> this full context for the agent (device/policy/guidance).",
 			"jm env             -> parallelism/thread-pool caps derived from policy (GOFLAGS -p, MAKEFLAGS, CARGO_BUILD_JOBS, OMP_NUM_THREADS, ...).",
 			"jm exec -- <cmd>   -> run a build/test under those caps; full output to a log file, only the tail printed; CPU-vs-waiting diagnosis.",
+			"jm once -- <check>  -> the same for a check you may repeat: if it passed on the same files, tools and environment, nothing runs and it says NOT RUN; if another agent runs it right now, you get that result. Report NOT RUN as what it is. Not for builds whose output you need, nor for checks of a network or database (-fresh runs in any case).",
 			"jm bench -name N -label before|after -- <cmd> -> record runs; jm bench show N compares median wall time and flags noise.",
 			"jm cache           -> caches that take up RAM: leave the OS file cache alone, budget kept daemons (cache_reserve_mb), evict idle ones via jm cache stop; -lean on env/exec/bench leaves no daemons behind.",
 			"jm status          -> policy budgets and safe parallel job count.",

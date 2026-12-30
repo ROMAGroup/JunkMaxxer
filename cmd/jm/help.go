@@ -9,7 +9,7 @@ func isHelp(s string) bool { return s == "help" || s == "-h" || s == "-help" || 
 
 // parsesFlags names the commands whose first argument is a flag, so that -h lists them. The others
 // take a subcommand or nothing.
-var parsesFlags = map[string]bool{"directive": true, "env": true, "exec": true, "bench": true, "cache": true, "probe": true,
+var parsesFlags = map[string]bool{"directive": true, "env": true, "exec": true, "once": true, "bench": true, "cache": true, "probe": true,
 	"tune": true, "hwtest": true, "context": true, "size": true, "mcp": true, "check": true, "report": true, "ui": true,
 	"setup": true, "box": true, "deploy": true, "join": true, "devices": true, "share": true, "run": true, "clean": true}
 

@@ -87,3 +87,10 @@ import JunkMaxxer
 #print axioms JunkMaxxer.Share.lateMB_append
 #print axioms JunkMaxxer.Share.machine_within_budget
 #print axioms JunkMaxxer.Share.machine_never_over
+#print axioms JunkMaxxer.Once.reuse_iff
+#print axioms JunkMaxxer.Once.waits_only_for_a_runner
+#print axioms JunkMaxxer.Once.no_second_copy
+#print axioms JunkMaxxer.Once.step_sound
+#print axioms JunkMaxxer.Once.fold_sound
+#print axioms JunkMaxxer.Once.same_answer
+#print axioms JunkMaxxer.Once.without_the_second_look
