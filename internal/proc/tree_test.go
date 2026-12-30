@@ -2,6 +2,8 @@ package proc
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -75,6 +77,70 @@ func TestTheDeadlineStopsWhatTheCommandStarted(t *testing.T) {
 	t.Fatal("three programs never started before the deadline: this machine is very slow")
 }
 
+// A command that ended may have passed its number on. Here the other program has it.
+func TestStopTreeLeavesTheNextOwnerOfANumberAlone(t *testing.T) {
+	t.Parallel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ended := exec.Command(exe)
+	ended.Env = append(os.Environ(), "PROC_TEST_HOLD=1ms")
+	if err := ended.Run(); err != nil {
+		t.Fatal(err)
+	}
+	other := exec.Command(exe)
+	other.Env = append(os.Environ(), "PROC_TEST_HOLD=1m")
+	if err := other.Start(); err != nil {
+		t.Fatal(err)
+	}
+	gone := make(chan struct{})
+	go func() { other.Wait(); close(gone) }()
+	defer func() { other.Process.Kill(); <-gone }()
+
+	ended.Process.Pid = other.Process.Pid
+	if err := StopTree(ended.Process); !errors.Is(err, os.ErrProcessDone) {
+		t.Errorf("%v, want %v", err, os.ErrProcessDone)
+	}
+	select {
+	case <-gone:
+		t.Fatal("it ended a program that is not the command")
+	case <-time.After(500 * time.Millisecond):
+	}
+}
+
+// How long stopping takes is not the command's time, and a child that survives a timeout is not one
+// that a finished command left.
+func TestTheTimeOfACommandThatHadToBeStopped(t *testing.T) {
+	t.Parallel()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	far := time.Now().Add(5 * time.Minute).Format(time.RFC3339Nano)
+	const stopping = 1500 * time.Millisecond
+	for timeout := 2 * time.Second; timeout < 2*time.Minute; timeout *= 2 {
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, exe)
+		cmd.Env = append(os.Environ(), leftover.Setting(t), "PROC_TEST_CHILD=1ms", "PROC_TEST_END="+far, "PROC_TEST_CHILD_END="+far)
+		var asked time.Time
+		cmd.Cancel = func() error { asked = time.Now(); time.Sleep(stopping); return cmd.Process.Kill() }
+		var log bytes.Buffer
+		start := time.Now()
+		r, _ := Time(ctx, cmd, &log)
+		all := time.Since(start)
+		if !r.TimedOut || r.LeftChildren || r.Wall < timeout/2 || !r.Start.Add(r.Wall).Before(asked.Add(stopping)) {
+			t.Fatalf("within %v: %+v, asked to stop at %v, back after %v", timeout, r, asked, all)
+		}
+		if all > timeout+stopping+leftDelay/2 { // so the child was there, and held the output
+			return
+		}
+		t.Logf("within %v the child had not started, so this says nothing", timeout)
+	}
+	t.Fatal("two programs never started before the deadline: this machine is very slow")
+}
+
 func TestDescendants(t *testing.T) {
 	const table = "  PID  PPID\n    1     0\n   10     1\n   20    10\n   21    10\n   30    20\n   31    30\n   40    21\n   50     1\n   60    50\nx y\n 7\n"
 	for _, c := range []struct {
@@ -100,15 +166,15 @@ func TestDescendants(t *testing.T) {
 
 // A command that jm runs for somebody goes through Command. These start a tool of their own.
 func TestOnlyToolsOfItsOwnAreStartedWithoutCommand(t *testing.T) {
-	own := map[string]string{
-		"internal/proc/tree.go":       "Command itself, taskkill and ps",
-		"internal/deploy/install.go":  "jm, whose `daemon install` starts the service: that has to stay",
-		"internal/gate/gate.go":       "go env",
-		"internal/remote/device.go":   "one of the system's tools",
-		"internal/remote/remote.go":   "whoami",
-		"internal/sandbox/sandbox.go": "the container engine's client",
-		"internal/sandbox/session.go": "the container engine's client",
-		"internal/term/term.go":       "stty or PowerShell",
+	own := map[string]int{ // how many places there are
+		"internal/proc/tree.go":       3, // Command itself, taskkill and ps
+		"internal/deploy/install.go":  1, // jm, whose `daemon install` starts the service: that has to stay
+		"internal/gate/gate.go":       1, // go env
+		"internal/remote/device.go":   1, // one of the system's tools
+		"internal/remote/remote.go":   1, // whoami
+		"internal/sandbox/sandbox.go": 1, // the container engine's client
+		"internal/sandbox/session.go": 1, // the container engine's client
+		"internal/term/term.go":       1, // stty or PowerShell
 	}
 	root := filepath.Join("..", "..")
 	for _, top := range []string{"cmd", "internal"} {
@@ -118,8 +184,9 @@ func TestOnlyToolsOfItsOwnAreStartedWithoutCommand(t *testing.T) {
 			}
 			b, err := os.ReadFile(p)
 			rel, _ := filepath.Rel(root, p)
-			if rel = filepath.ToSlash(rel); own[rel] == "" && bytes.Contains(b, []byte("exec.CommandContext(")) {
-				t.Errorf("%s: exec.CommandContext ends only the command at its deadline, use proc.Command", rel)
+			rel = filepath.ToSlash(rel)
+			if n := bytes.Count(b, []byte("exec.CommandContext(")); n != own[rel] {
+				t.Errorf("%s has exec.CommandContext in %d places, not %d: it ends only the command at its deadline, so a command that somebody asked for goes through proc.Command", rel, n, own[rel])
 			}
 			return err
 		})

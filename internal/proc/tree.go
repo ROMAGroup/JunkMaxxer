@@ -2,11 +2,13 @@ package proc
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -19,7 +21,8 @@ func Command(ctx context.Context, argv ...string) *exec.Cmd {
 	return cmd
 }
 
-// StopTree ends p, which this process started and has not waited for, and everything below it.
+// StopTree ends p, which this process started, and everything below it. If p has been waited for, it
+// does nothing: its number may be another program's by now.
 //
 // The system's own tools say what is below it, whichever of them is there: taskkill, or ps. With
 // neither, only p ends. Out of reach is a program whose own starter had already ended (a daemon
@@ -27,12 +30,22 @@ func Command(ctx context.Context, argv ...string) *exec.Cmd {
 func StopTree(p *os.Process) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	// On Windows a number is not given out again while somebody holds the process. p itself is let go
+	// when it ends and is waited for, which can happen while the tool still starts. So hold it once
+	// more, and only then see that it had not been let go: the number was p's, and stays p's.
+	if held, err := os.FindProcess(p.Pid); err == nil {
+		defer held.Release()
+	}
+	if err := p.Signal(syscall.Signal(0)); errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.EINVAL) {
+		return os.ErrProcessDone // any other error only says that Windows has no such signal
+	}
 	// By full path, not what is first on PATH.
 	if root := os.Getenv("SystemRoot"); root != "" {
-		if exec.CommandContext(ctx, filepath.Join(root, "System32", "taskkill.exe"), "/PID", strconv.Itoa(p.Pid), "/T", "/F").Run() == nil {
-			return nil
+		tool := exec.CommandContext(ctx, filepath.Join(root, "System32", "taskkill.exe"), "/PID", strconv.Itoa(p.Pid), "/T", "/F").Run()
+		if err := p.Kill(); tool != nil { // in any case: nothing may wait for a command that the tool only said it ended
+			return err
 		}
-		return p.Kill()
+		return nil
 	}
 	below := descendants(processes(ctx), os.Getpid(), p.Pid)
 	err := p.Kill() // first, so that it starts nothing more

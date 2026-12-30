@@ -130,7 +130,7 @@ func Run(argv []string, opt Options) (Result, error) {
 func Diagnose(r Result, jobs, cpus int) []string {
 	var d []string
 	if r.TimedOut {
-		d = append(d, "timed out: the command was stopped, and with it the programs that the system listed as started by it (one that detached itself may still be running)")
+		d = append(d, "timed out: the command was stopped, and what it had started as far as the system's own tool (taskkill or ps) found it; a program that detached itself may still be running")
 	} else if r.ExitCode != 0 {
 		d = append(d, fmt.Sprintf("command failed (exit %d): read the tail, then the full log at %s", r.ExitCode, r.LogPath))
 	}
