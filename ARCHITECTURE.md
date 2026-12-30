@@ -44,6 +44,7 @@ internal/cache/         catalog of caches that take up RAM (OS file cache, VM ca
 internal/policy/        operator-declared budgets, protected paths, device characteristics (policy.json)
 internal/brief/         agent-facing context: what JM is, policy/device, root-cause method, optimization guidance
 internal/proc/          runs one command with timeout and capped log
+internal/leftover/      for tests only: ends the child that a tested command left behind
 internal/sizeguard/     streaming size scan, top-N largest files, budgets
 internal/seal/          SHA-256 manifests, glob matching, baseline diffs (case-insensitive matching)
 internal/exam/          exam.json loader and validation
