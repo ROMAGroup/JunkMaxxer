@@ -242,6 +242,14 @@ Variables the user already set are never overridden (case-insensitive match) and
 
 **Turn it off:** `-wait 0` never waits. If commands queue although RAM is free, the declared numbers are too careful: give the real `-per-job-mb`, or raise `jm policy set -ram-mb`.
 
+### Checks that run once (`internal/once`, `jm once`)
+
+**Cause:** agents repeat checks on files that did not change, and several start the same one at once. No job count makes a run as cheap as not running.
+
+**What it does:** `Take` makes a fingerprint of the project's files, the command, the environment and the toolchains. `Begin` answers from the last pass with the same fingerprint, waits for a run with it that is going on, or hands out the duty to run. `Finish` records a pass only if the fingerprint is still the same. One small file per fingerprint in `JM_HOME/once`, changed under a lock; a runner renews its entry like a command in the RAM ledger does. The decisions are `rules.OnceNext` and `OnceKeep`, proved in `Once.lean`. What is compared, what is not, and the limits: [`ONCE.md`](ONCE.md).
+
+**The files are read from disk, not asked of Git.** Git calls a file unchanged when only its line endings differ, or what a filter such as LFS takes out, or the case of its name, and a check can see all of these. The first version did ask Git; its reviews found fifteen ways to a wrong answer, about half of them of this kind. Git now only says what it ignores. What a file held is remembered with its size and time, so that later looks read only what is new; a file written in the last 3 seconds is not remembered. Size and time come from the file, not from the folder's listing, which Windows brings up to date late. JunkMaxxer writes nothing to the repository.
+
 ## Measuring the machine (`jm probe`, `jm tune`, `jm hwtest`)
 
 "Don't guess hardware state" needs a way to measure it. These three stay inside the portability rule: no OS counters, no OS-specific code. They run work and time it, so they measure what the hardware does rather than asking the OS to describe it.

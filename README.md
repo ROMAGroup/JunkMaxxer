@@ -21,6 +21,7 @@ JunkMaxxer is a playbook for turning low-spec/"crappy" hardware into a reliable 
 - [`REPORT.md`](REPORT.md) — `jm report`: ASCII dashboard, `jm ui` to walk through it with keys, HTML page, and a compact delta format for agents.
 - [`JUDGE.md`](JUDGE.md) — running judged code and agents in a container, away from the signing key; the no-container options.
 - [`LAB.md`](LAB.md) — the lab: profile any program on this hardware, list its inefficiencies, and judge fixes in few runs; how agents share the work.
+- [`ONCE.md`](ONCE.md) — `jm once`: a check that passed is not run again while nothing changed, and runs one time when several agents ask at once.
 - [`ADVISE.md`](ADVISE.md) — `jm advise`: what to change in a program for every user, and how to run it on this machine; the agent providers; what keeps a model's advice safe.
 - [`SERVICE.md`](SERVICE.md) — the always-on background service: the two switches, what it detects, what it may change, and the agent.
 - [`proofs/`](proofs/README.md) — Lean 4 proofs about the decision core, and the vectors that tie them to the Go code.
@@ -46,6 +47,7 @@ bin/jm hwtest                                      # the full hardware test: pri
 **Every day: run builds and tests through it**
 ```
 bin/jm exec -- go test ./...                       # capped jobs, full log to a file, tail + diagnosis
+bin/jm once -- go test ./...                       # the same, but not run again while nothing changed since it passed
 bin/jm tune -name tests -per-job-mb 300 -- go test ./...   # measure the job count this workload wants
 bin/jm exec -profile tests -- go test ./...        # use it
 bin/jm exec -lean -- ./gradlew test                # one-shot run that leaves no build daemon holding RAM

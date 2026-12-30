@@ -85,3 +85,12 @@ def main : IO Unit := do
     for p in [0, 1, 512, 1536] do
       for n in [0, 1, 3, 4, 8] do
         IO.println (line "shareMB" [b, p, n] (Share.claim b p n))
+  for p in [0, 1] do
+    for s in [0, 1] do
+      for f in [0, 1] do
+        for r in [0, 1] do
+          for a in [0, 1, 99, 100, 101] do
+            IO.println (line "onceNext" [p, s, f, r, a, 100] (Once.next (p == 1) (s == 1) (f == 1) (r == 1) a 100))
+  for p in [0, 1] do
+    for u in [0, 1] do
+      IO.println (line "onceKeep" [p, u] (b2n (Once.keep (p == 1) (u == 1))))

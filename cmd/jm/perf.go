@@ -10,6 +10,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"strings"
@@ -203,16 +204,34 @@ func defaultLog(kind string) (string, error) {
 	return filepath.Join(os.TempDir(), "junkmaxxer-logs", kind+"-"+id+".log"), nil
 }
 
+// execFlags are the flags of a governed run, shared by jm exec and jm once.
+type execFlags struct {
+	g       governFlags
+	raw     *bool
+	logPath *string
+	tailN   *int
+	timeout *time.Duration
+	show    *bool
+	asJSON  *bool
+	wait    *time.Duration
+}
+
+func addExecFlags(fs *flag.FlagSet) execFlags {
+	return execFlags{
+		g:       addGovernFlags(fs),
+		raw:     fs.Bool("raw", false, "do not govern: run with the environment unchanged (for a baseline)"),
+		logPath: fs.String("log", "", "full output log (default: a new file under the OS temp dir)"),
+		tailN:   fs.Int("tail", 40, "lines of output to print after the run"),
+		timeout: fs.Duration("timeout", 0, "kill the command after this long (0 = no limit)"),
+		show:    fs.Bool("show", false, "stream output live as well as logging it"),
+		asJSON:  fs.Bool("json", false, "print the result as JSON"),
+		wait:    fs.Duration("wait", share.DefaultWait, "how long to wait for RAM that other governed commands hold, before starting anyway with 1 job (or with -jobs, if given)"),
+	}
+}
+
 func cmdExec(args []string) error {
 	fs := flag.NewFlagSet("exec", flag.ContinueOnError)
-	g := addGovernFlags(fs)
-	raw := fs.Bool("raw", false, "do not govern: run with the environment unchanged (for a baseline)")
-	logPath := fs.String("log", "", "full output log (default: a new file under the OS temp dir)")
-	tailN := fs.Int("tail", 40, "lines of output to print after the run")
-	timeout := fs.Duration("timeout", 0, "kill the command after this long (0 = no limit)")
-	show := fs.Bool("show", false, "stream output live as well as logging it")
-	asJSON := fs.Bool("json", false, "print the result as JSON")
-	wait := fs.Duration("wait", share.DefaultWait, "how long to wait for RAM that other governed commands hold, before starting anyway with 1 job (or with -jobs, if given)")
+	x := addExecFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -220,60 +239,78 @@ func cmdExec(args []string) error {
 	if len(argv) == 0 {
 		return errors.New("usage: jm exec [flags] -- <command> [args...]")
 	}
-	p, err := g.plan()
+	r, p, err := x.run(argv)
 	if err != nil {
 		return err
 	}
-	if *logPath == "" {
-		if *logPath, err = defaultLog("exec"); err != nil {
-			return err
+	if err := x.print("jm exec", r, p, nil); err != nil {
+		return err
+	}
+	return exitOf(r)
+}
+
+// run runs one command under the caps, beside whatever else is running.
+func (x execFlags) run(argv []string) (r meter.Result, p govern.Plan, err error) {
+	if p, err = x.g.plan(); err != nil {
+		return r, p, err
+	}
+	log := *x.logPath
+	if log == "" {
+		if log, err = defaultLog("exec"); err != nil {
+			return r, p, err
 		}
 	}
-	opt := meter.Options{LogPath: *logPath, TailLines: *tailN, Timeout: *timeout}
-	if !*raw {
+	opt := meter.Options{LogPath: log, TailLines: *x.tailN, Timeout: *x.timeout}
+	if !*x.raw {
 		var lease *share.Lease
-		if p, lease, err = g.claim(p, argv, *wait, false); err != nil {
-			return err
+		if p, lease, err = x.g.claim(p, argv, *x.wait, false); err != nil {
+			return r, p, err
 		}
 		defer lease.Release()
 		opt.Env = append(p.Env(), lease.Env()...)
 	}
-	if *show && !*asJSON {
+	if *x.show && !*x.asJSON {
 		opt.Echo = os.Stdout
 	}
-	r, err := meter.Run(argv, opt)
-	if err != nil {
-		return err
-	}
+	r, err = meter.Run(argv, opt)
+	return r, p, err
+}
+
+// print shows a finished run. extra goes into the JSON form beside it.
+func (x execFlags) print(title string, r meter.Result, p govern.Plan, extra map[string]any) error {
 	jobs := p.Jobs
-	if *raw {
+	if *x.raw {
 		jobs = p.CPUs // ungoverned tools size themselves from the CPU count
 	}
 	diag := meter.Diagnose(r, jobs, p.CPUs)
-	if *asJSON {
-		if err := printJSON(map[string]any{"result": r, "governed": !*raw, "govern": p, "diagnosis": diag}); err != nil {
-			return err
-		}
-	} else {
-		if !*show {
-			fmt.Printf("--- output tail (%d line(s) kept; full log %s, %d bytes) ---\n", len(r.Tail), r.LogPath, r.LogBytes)
-			for _, l := range r.Tail {
-				fmt.Println(l)
-			}
-		}
-		mode := fmt.Sprintf("governed jobs=%d (%s) threads/job=%d lean=%v", p.Jobs, p.Source, p.ThreadsPerJob, p.Lean)
-		if *raw {
-			mode = "raw (ungoverned)"
-		}
-		fmt.Println("--- jm exec ---")
-		fmt.Printf("exit=%d wall=%.2fs user=%.2fs sys=%.2fs cpu/wall=%.2f  %s\n", r.ExitCode, r.WallSec, r.UserSec, r.SysSec, r.CPUPerWall, mode)
-		for _, n := range p.Notes {
-			fmt.Println("note:", n)
-		}
-		for _, d := range diag {
-			fmt.Println("diagnosis:", d)
+	if *x.asJSON {
+		out := map[string]any{"result": r, "governed": !*x.raw, "govern": p, "diagnosis": diag}
+		maps.Copy(out, extra)
+		return printJSON(out)
+	}
+	if !*x.show {
+		fmt.Printf("--- output tail (%d line(s) kept; full log %s, %d bytes) ---\n", len(r.Tail), r.LogPath, r.LogBytes)
+		for _, l := range r.Tail {
+			fmt.Println(l)
 		}
 	}
+	mode := fmt.Sprintf("governed jobs=%d (%s) threads/job=%d lean=%v", p.Jobs, p.Source, p.ThreadsPerJob, p.Lean)
+	if *x.raw {
+		mode = "raw (ungoverned)"
+	}
+	fmt.Println("---", title, "---")
+	fmt.Printf("exit=%d wall=%.2fs user=%.2fs sys=%.2fs cpu/wall=%.2f  %s\n", r.ExitCode, r.WallSec, r.UserSec, r.SysSec, r.CPUPerWall, mode)
+	for _, n := range p.Notes {
+		fmt.Println("note:", n)
+	}
+	for _, d := range diag {
+		fmt.Println("diagnosis:", d)
+	}
+	return nil
+}
+
+// exitOf passes the command's own status on.
+func exitOf(r meter.Result) error {
 	if r.TimedOut {
 		return exitCode(124) // the conventional "timed out" status, the same on every OS
 	}
