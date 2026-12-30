@@ -19,6 +19,12 @@ import (
 // TestOnceHelper is the check that the tests below run, in a process of its own: it notes that it
 // ran, and fails if there is a file named "bad" beside it.
 func TestOnceHelper(t *testing.T) {
+	if until := os.Getenv("ONCE_HELPER_CHILD"); until != "" { // the child that a check leaves behind
+		for end := time.Now().Add(time.Minute); time.Now().Before(end) && !there(until); {
+			time.Sleep(50 * time.Millisecond)
+		}
+		return
+	}
 	note := os.Getenv("ONCE_HELPER_NOTE")
 	if note == "" {
 		t.Skip("only run by the tests below")
@@ -50,7 +56,7 @@ func TestOnceHelper(t *testing.T) {
 		}
 		c := exec.Command(exe, "-test.run=^TestOnceHelper$")
 		c.Dir = os.TempDir() // not in a folder that the test removes
-		c.Env = append(os.Environ(), "ONCE_HELPER_LEAVES_A_CHILD=", "ONCE_HELPER_SLEEPS=20s", "ONCE_HELPER_NOTE="+os.DevNull)
+		c.Env = append(os.Environ(), "ONCE_HELPER_CHILD="+note+".end")
 		c.Stdout = os.Stdout // which keeps the output open
 		if err := c.Start(); err != nil {
 			t.Fatal(err)
@@ -151,6 +157,10 @@ func TestOnce(t *testing.T) {
 	step("a check that leaves a child", 11, 0, "")
 	step("is not known", 12, 0, "")
 	t.Setenv("ONCE_HELPER_LEAVES_A_CHILD", "")
+	// Windows does not delete a program that runs, and Go deletes this one when the tests end.
+	if err := os.WriteFile(note+".end", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	// Stopped for the time it took, which says nothing about the files: no failure to remember.
 	save("a.txt", "4")
