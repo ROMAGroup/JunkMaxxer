@@ -6,20 +6,21 @@ import (
 	"os/exec"
 	"testing"
 	"time"
+
+	"junkmaxxer/internal/leftover"
 )
 
 // The test binary doubles as the command: with PROC_TEST_CHILD it prints a line, leaves a child
 // that holds the output open for that long, and exits 3. PROC_TEST_END and PROC_TEST_CHILD_END are
-// the moments until which the command and its child stay besides.
+// the moments until which the command and its child stay besides; the child goes with its test.
 func TestMain(m *testing.M) {
-	stay := func(name string) {
-		if at, err := time.Parse(time.RFC3339Nano, os.Getenv(name)); err == nil {
-			time.Sleep(time.Until(at))
-		}
+	until := func(name string) time.Time {
+		at, _ := time.Parse(time.RFC3339Nano, os.Getenv(name))
+		return at
 	}
 	if d, err := time.ParseDuration(os.Getenv("PROC_TEST_HOLD")); err == nil {
 		time.Sleep(d)
-		stay("PROC_TEST_CHILD_END")
+		leftover.Stay(until("PROC_TEST_CHILD_END"))
 		os.Exit(0)
 	}
 	if d := os.Getenv("PROC_TEST_CHILD"); d != "" {
@@ -30,7 +31,8 @@ func TestMain(m *testing.M) {
 		if err := child.Start(); err != nil {
 			panic(err)
 		}
-		stay("PROC_TEST_END")
+		leftover.Started(child.Process)
+		time.Sleep(time.Until(until("PROC_TEST_END")))
 		os.Exit(3)
 	}
 	os.Exit(m.Run())
@@ -54,7 +56,7 @@ func TestAChildLeftBehindIsNeitherTimedNorATimeout(t *testing.T) {
 				var log bytes.Buffer
 				early := min(timeout/3, 2*time.Second)
 				start := time.Now()
-				r, err := Run("", []string{exe}, []string{"PROC_TEST_CHILD=1ms",
+				r, err := Run("", []string{exe}, []string{leftover.Setting(t), "PROC_TEST_CHILD=1ms",
 					"PROC_TEST_END=" + start.Add(timeout-early).Format(time.RFC3339Nano),
 					"PROC_TEST_CHILD_END=" + start.Add(timeout+after).Format(time.RFC3339Nano)}, timeout, &log, 100)
 				all := time.Since(start)

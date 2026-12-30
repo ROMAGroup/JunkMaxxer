@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"junkmaxxer/internal/leftover"
 )
 
 // The test binary doubles as the measured child: with JM_METER_HELPER set it prints lines and exits.
@@ -27,13 +29,14 @@ func TestMain(m *testing.M) {
 			if err := child.Start(); err != nil {
 				panic(err)
 			}
+			leftover.Started(child.Process)
 		}
 		if d, err := time.ParseDuration(os.Getenv("JM_METER_HOLD")); err == nil {
-			time.Sleep(d)
+			leftover.Stay(time.Now().Add(d))
 			fmt.Println("late line")
 		}
 		if os.Getenv("JM_METER_SLEEP") != "" {
-			time.Sleep(10 * time.Second)
+			leftover.Stay(time.Now().Add(10 * time.Second)) // the child has this setting too
 		}
 		os.Exit(code)
 	}
@@ -46,7 +49,7 @@ func helper(t *testing.T, opt Options, env ...string) Result {
 	if err != nil {
 		t.Fatal(err)
 	}
-	opt.Env = append(opt.Env, env...)
+	opt.Env = append(append(opt.Env, leftover.Setting(t)), env...)
 	if opt.LogPath == "" {
 		opt.LogPath = filepath.Join(t.TempDir(), "run.log")
 	}
