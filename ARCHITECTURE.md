@@ -430,7 +430,7 @@ Verdicts: `PASS`, `FAIL`, or `INCOMPLETE` (nothing failed, but something could n
 
 Running the checks together is where time is saved: the receipt records both the wall time and the sum of the individual checks.
 
-A failed test is shown, and kept in the receipt, with the first and last 10 lines it printed, and so is one that never ended in a package that failed; 8 of them at most. These lines are marked with `|`, because a test can print anything.
+A failed test is shown, and kept in the receipt, with the first and last 10 lines it printed and the first 10 of its latest panic, and so is one that never ended in a package that failed; 8 of them at most. What the package itself printed is shown if none of its tests failed, or if it panicked. These lines are marked with `|` and carry no control characters, because a test can print anything. They can hold paths of this machine: look before you paste a receipt somewhere public.
 
 ## Measured / not measured
 
