@@ -111,14 +111,19 @@ hours [followed no edit at all](https://github.com/justinlindh/human-in-the-loop
 jobs](https://github.com/Evan-Kim2028/workflow-skills/pull/233). In this project's own history, one
 agent working alone, it was 36 of 600 (6%). It pays most with several agents or worktrees.
 
-**Measured** 2026-12-29 and 30 on a Windows 11 PC with 24 threads that other programs kept at 100% CPU
-and short of RAM, so the numbers are rough, and from before the last changes to how files are looked at:
+**Measured** 2026-12-30 on a laptop with 12 threads, 8 GB of RAM (1.6 GB free) and Windows 11, with a copy
+of this repository (240 files) and a check that computes for 4.5 s:
 
-| | |
-|---|---|
-| this repository, 229 files: first look, later looks | 1.6 s; 0.1 to 0.5 s |
-| 20,000 files of 8 KB: first look, later looks | 143 s; 1.6 and 4.4 s |
-| four agents that asked at once for a 26 s test run | one run |
+| | `jm exec` | `jm once` |
+|---|---|---|
+| the first time | 4.6 s | 7.6 s, of which 2.9 s to read the project once |
+| again, five times | (runs again) | 0.16 s each |
+| after an edit | | 4.8 s |
+| after committing that edit | | 0.15 s |
+| three agents at once, twice | 14.1 and 14.3 s, three runs | 5.6 and 5.5 s, one run |
 
-So the first look at a large project can cost more than a short check, once. **Not measured yet:** an
-idle machine and a low-spec one.
+The three `jm exec` runs took turns, because each declared nearly the whole RAM budget.
+
+**What it costs:** the first look reads the whole project. For 20,000 files of 8 KB that took 98 s on the
+same laptop (later looks 1.2 to 1.3 s), with 4 files read at once. It now reads 16 at once, which on a
+faster PC took 1 ms for each file where 4 took 2.6 ms; not measured again on the laptop, nor on a disk that spins.
