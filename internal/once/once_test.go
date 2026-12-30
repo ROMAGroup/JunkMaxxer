@@ -129,14 +129,15 @@ func TestFilesThatChangeDuringTheRun(t *testing.T) {
 	waiting := make(chan *Turn)
 	go func() {
 		w, _ := b.Begin(context.Background(), Ask{Print: k1.Print, MaxAge: time.Hour})
-		defer end(w)
 		waiting <- w
 	}()
 	time.Sleep(30 * time.Millisecond)
 	if kept, _, err := turn.Finish(Result{Exit: 0}, &Print{Key: "other"}); kept || err != nil {
 		t.Errorf("kept %v, %v", kept, err)
 	}
-	if w := <-waiting; w == nil || w.Got != nil {
+	w := <-waiting
+	defer end(w)
+	if w == nil || w.Got != nil {
 		t.Errorf("the one who waited took a result about other files: %+v", w)
 	}
 }

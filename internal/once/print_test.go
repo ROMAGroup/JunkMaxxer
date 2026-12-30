@@ -329,7 +329,7 @@ func TestToolsArePartOfTheKey(t *testing.T) {
 	put(t, bin, "other"+ext, "v1")
 	list := func(path string) string { return strings.Join(onPath(path, os.Getenv("PATHEXT")), "\n") }
 	one := list(bin)
-	if strings.Count(one, "node ") != 1 || strings.Contains(one, "other") {
+	if !strings.HasPrefix(one, "node ") || strings.Contains(one, "\n") {
 		t.Fatalf("found: %q", one)
 	}
 	second := t.TempDir()
