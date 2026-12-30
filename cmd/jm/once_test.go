@@ -20,7 +20,7 @@ import (
 // ran, and fails if there is a file named "bad" beside it.
 func TestOnceHelper(t *testing.T) {
 	if until := os.Getenv("ONCE_HELPER_CHILD"); until != "" { // the child that a check leaves behind
-		for end := time.Now().Add(time.Minute); time.Now().Before(end) && !there(until); {
+		for end := time.Now().Add(time.Minute); time.Now().Before(end) && !there(until) && there(filepath.Dir(until)); {
 			time.Sleep(50 * time.Millisecond)
 		}
 		return
@@ -153,13 +153,15 @@ func TestOnce(t *testing.T) {
 	t.Setenv("ONCE_HELPER_SLEEPS", "")
 
 	// It said "passed", and something of it still runs: nobody knows how that ends. The child is told
-	// to end also when a step fails: Windows does not delete a program that runs, and Go deletes this
-	// one when the tests end.
-	t.Cleanup(func() { os.WriteFile(note+".end", nil, 0o600); time.Sleep(200 * time.Millisecond) })
+	// to end after the two steps, and when one of them fails: Windows does not delete a program that
+	// runs, and Go deletes this one when the tests end.
+	endChild := func() { os.WriteFile(note+".end", nil, 0o600) }
+	t.Cleanup(func() { endChild(); time.Sleep(200 * time.Millisecond) })
 	t.Setenv("ONCE_HELPER_LEAVES_A_CHILD", "1")
 	step("a check that leaves a child", 11, 0, "")
 	step("is not known", 12, 0, "")
 	t.Setenv("ONCE_HELPER_LEAVES_A_CHILD", "")
+	endChild()
 
 	// Stopped for the time it took, which says nothing about the files: no failure to remember.
 	save("a.txt", "4")

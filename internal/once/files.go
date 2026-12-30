@@ -286,7 +286,9 @@ func memorable(was seen, size int64, at, start time.Time) bool {
 }
 
 // readers is how many files are read at once. Most of the time goes on opening them, where a virus
-// scanner looks at each: 16 took 1 ms for a small file where 4 took 2.6 ms.
+// scanner looks at each: 16 took 1 ms for a small file where 4 took 2.6 ms. The price is up to 16
+// open files and 16 busy threads for that time, and perhaps more seeks on a disk that spins (not
+// measured); 4 here is the way back.
 const readers = 16
 
 // read hashes what is not known yet.

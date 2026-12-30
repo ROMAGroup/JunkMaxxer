@@ -5,31 +5,51 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
-// A theorem that is proved but not required can be deleted, or lose its proof, and the check still
-// passes. That happened to the seven of Once.lean when they were added.
-func TestEveryAuditedTheoremIsRequired(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("..", "..", "proofs", "Audit.lean"))
+// names lists what the pattern finds in the file, with before put in front.
+func names(t *testing.T, path, before, pattern string) (out []string) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var audited []string
-	for _, m := range regexp.MustCompile(`(?m)^#print axioms (\S+)`).FindAllStringSubmatch(string(raw), -1) {
-		audited = append(audited, m[1])
+	for _, m := range regexp.MustCompile(pattern).FindAllStringSubmatch(string(raw), -1) {
+		out = append(out, before+m[1])
 	}
-	if len(audited) < 88 {
-		t.Fatalf("only %d theorems in Audit.lean", len(audited))
+	return out
+}
+
+// A theorem that is not required can go, together with its line in Audit.lean, and the proofs still
+// count as complete. The seven of Once.lean were stated and audited, and not required.
+func TestStatedAuditedAndRequiredAreTheSame(t *testing.T) {
+	proofs := filepath.Join("..", "..", "proofs")
+	files, err := filepath.Glob(filepath.Join(proofs, "JunkMaxxer", "*.lean"))
+	if err != nil || len(files) == 0 {
+		t.Fatalf("%v, %v", files, err)
 	}
-	for _, name := range audited {
-		if !slices.Contains(RequiredTheorems, name) {
-			t.Errorf("%s is not in RequiredTheorems", name)
-		}
+	var stated []string
+	for _, f := range files {
+		space := "JunkMaxxer." + strings.TrimSuffix(filepath.Base(f), ".lean") + "."
+		stated = append(stated, names(t, f, space, `(?m)^\s*(?:(?:private|protected)\s+)*(?:theorem|lemma)\s+([^\s:({\[]+)`)...)
 	}
-	for _, name := range RequiredTheorems {
-		if !slices.Contains(audited, name) {
-			t.Errorf("%s is required, and Audit.lean does not ask about it", name)
+	lists := map[string][]string{
+		"stated in proofs/JunkMaxxer": stated,
+		"asked about in Audit.lean":   names(t, filepath.Join(proofs, "Audit.lean"), "", `(?m)^\s*#print axioms\s+(\S+)`),
+		"in RequiredTheorems":         RequiredTheorems,
+	}
+	for what, list := range lists {
+		for i, n := range list {
+			if slices.Contains(list[:i], n) {
+				t.Errorf("%s is twice %s", n, what)
+			}
+			for other, there := range lists {
+				if !slices.Contains(there, n) {
+					t.Errorf("%s is %s, and not %s", n, what, other)
+				}
+			}
 		}
 	}
 }
