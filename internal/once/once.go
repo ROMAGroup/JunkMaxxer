@@ -82,6 +82,9 @@ func (e entry) running(now time.Time) bool {
 // Book is the folder with the records.
 type Book struct{ dir string }
 
+// Dir is where that is, for Look.Notes.
+func (b Book) Dir() string { return b.dir }
+
 func Open(home string) Book { return Book{filepath.Join(home, "once")} }
 
 func (b Book) path(key string) string { return filepath.Join(b.dir, key+".json") }
@@ -137,6 +140,9 @@ type Ask struct {
 	MaxAge time.Duration
 	Fresh  bool
 	Note   func(string) // told once when it has to wait
+	// Again looks at the project once more. It is asked after a wait: the files can have changed
+	// meanwhile, and then somebody else's result is not about them.
+	Again func() (Print, error)
 }
 
 // Turn is what Begin answers: either Got, a result to pass on, or the duty to run the check and to
@@ -165,13 +171,24 @@ func (b Book) Begin(ctx context.Context, a Ask) (*Turn, error) {
 	}
 	t := &Turn{b: b, print: a.Print, token: token, stop: make(chan struct{})}
 	start := time.Now()
-	waitFor := ""
+	waitFor, waited := "", false
 	for {
 		e, err := b.read(a.Print.Key)
 		if err != nil {
 			return nil, err
 		}
-		if waitFor != "" && (e.Runner == nil || e.Runner.Token != waitFor) {
+		over := waitFor != "" && (e.Runner == nil || e.Runner.Token != waitFor || !e.running(time.Now()))
+		if over && a.Again != nil {
+			now, err := a.Again()
+			if err != nil {
+				return nil, err
+			}
+			if now.Key != a.Print.Key {
+				a.Print, t.print, waitFor = now, now, ""
+				continue
+			}
+		}
+		if over {
 			if e.Last != nil && e.Last.Token == waitFor {
 				t.Got, t.Shared, t.Waited = e.Last, true, time.Since(start)
 				_ = b.count(func(s *Stats) { s.Shared++; s.SavedSec += t.Got.WallSec })
@@ -199,20 +216,27 @@ func (b Book) Begin(ctx context.Context, a Ask) (*Turn, error) {
 			continue
 		}
 		if do == rules.OnceReuse {
-			t.Got = e.Pass
+			t.Got, t.Waited = e.Pass, waitedFor(waited, start)
 			_ = b.count(func(s *Stats) { s.Reused++; s.SavedSec += t.Got.WallSec })
 			return t, nil
 		}
-		if waitFor == "" && a.Note != nil {
+		if !waited && a.Note != nil {
 			a.Note("the same check runs right now (pid " + strconv.Itoa(e.Runner.PID) + "); waiting for its result instead of starting a second one")
 		}
-		waitFor = e.Runner.Token
+		waitFor, waited = e.Runner.Token, true
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
 		case <-time.After(lookEvery):
 		}
 	}
+}
+
+func waitedFor(waited bool, start time.Time) time.Duration {
+	if !waited {
+		return 0
+	}
+	return time.Since(start)
 }
 
 func decide(e entry, a Ask) int64 {
@@ -226,6 +250,9 @@ func decide(e entry, a Ask) int64 {
 	}
 	return rules.OnceNext(pass, e.Shaky, a.Fresh, e.running(now), max(0, age.Milliseconds()), min(a.MaxAge, LongestAge).Milliseconds())
 }
+
+// Print is the fingerprint that the run is for: the one asked with, or a newer one after a wait.
+func (t *Turn) Print() Print { return t.print }
 
 func (t *Turn) beat() {
 	defer t.done.Done()
@@ -379,7 +406,9 @@ func (b Book) Clear() (n int, err error) {
 			continue
 		}
 		if rerr := store.Patiently(func() error { return os.Remove(filepath.Join(b.dir, f.name)) }); rerr == nil {
-			n++
+			if !strings.Contains(f.name, "-") { // "last-" and "seen-" are notes, not results
+				n++
+			}
 		} else if !errors.Is(rerr, fs.ErrNotExist) {
 			err = errors.Join(err, rerr)
 		}

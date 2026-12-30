@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"junkmaxxer/internal/meter"
 	"junkmaxxer/internal/once"
 	"junkmaxxer/internal/store"
 )
@@ -35,17 +36,19 @@ func cmdOnce(args []string) error {
 	maxAge := fs.Duration("max-age", once.DefaultMaxAge, "a pass older than this does not count (at most 168h)")
 	stats := fs.Bool("stats", false, "only show what this has saved so far")
 	clearAll := fs.Bool("clear", false, "only forget all results")
+	commit := fs.Bool("commit", false, "the commit and the tags matter too, as for a check that reads git describe")
 	var ignore, with list
 	fs.Var(&ignore, "ignore", "an ignored folder or file in the project that does not matter for the result, such as a report the check writes (can be repeated)")
-	fs.Var(&with, "with", "a file or folder that matters although it is outside the project, or hidden in a cache folder (can be repeated)")
+	fs.Var(&with, "with", "a file or folder that matters although it is outside the project, or in a cache folder; from the current folder (can be repeated)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	argv := fs.Args()
 	home, err := store.Home()
-	if err != nil {
+	if err != nil && len(argv) == 0 {
 		return err
 	}
-	book, argv := once.Open(home), fs.Args()
+	book := once.Open(home)
 	switch {
 	case *stats:
 		return onceStats(book, *x.asJSON)
@@ -59,27 +62,42 @@ func cmdOnce(args []string) error {
 		return fmt.Errorf("-max-age is between 0 and %s", once.LongestAge)
 	}
 
-	secret, err := store.Key(home)
-	if err != nil {
-		return err
-	}
-	look := once.Look{Dir: ".", Argv: argv, Env: os.Environ(), Ignore: ignore, With: with, Secret: secret}
-	print, err := once.Take(look)
+	// From here on nothing but the command itself may keep it from running.
 	var turn *once.Turn
+	var print once.Print
+	var secret []byte
+	if err == nil {
+		secret, err = store.Key(home)
+	}
+	look := func() (once.Print, error) {
+		return once.Take(once.Look{Dir: ".", Argv: argv, Env: os.Environ(), Raw: *x.raw, Commit: *commit, Ignore: ignore, With: with,
+			Notes: book.Dir(), Secret: secret})
+	}
+	if err == nil {
+		print, err = look()
+	}
+	if err == nil {
+		ctx := context.Background()
+		if *x.timeout > 0 {
+			var stop context.CancelFunc
+			ctx, stop = context.WithTimeout(ctx, *x.timeout)
+			defer stop()
+		}
+		turn, err = book.Begin(ctx, once.Ask{Print: print, MaxAge: *maxAge, Fresh: *fresh, Again: look,
+			Note: func(s string) { fmt.Fprintln(os.Stderr, "jm:", s) }})
+		if errors.Is(err, context.DeadlineExceeded) {
+			fmt.Fprintf(os.Stderr, "jm: the same check is still running elsewhere after %s, which is the -timeout\n", *x.timeout)
+			return exitCode(124)
+		}
+	}
 	var why string
 	switch {
 	case err != nil:
 		why = "its result is not kept, because " + err.Error()
+	case turn.Got != nil:
+		return onceGot(x, turn, print, argv)
 	default:
-		turn, err = book.Begin(context.Background(), once.Ask{Print: print, MaxAge: *maxAge, Fresh: *fresh,
-			Note: func(s string) { fmt.Fprintln(os.Stderr, "jm:", s) }})
-		if err != nil {
-			why = "the records could not be used: " + err.Error()
-		} else if turn.Got != nil {
-			return onceGot(x, turn, print, argv)
-		} else {
-			why = "it ran because of this: " + turn.Why
-		}
+		print, why = turn.Print(), "it ran because of this: "+turn.Why
 	}
 
 	r, p, err := x.run(argv)
@@ -91,7 +109,7 @@ func cmdOnce(args []string) error {
 	var kept, shaky bool
 	if turn != nil {
 		var after *once.Print
-		if now, err := once.Take(look); err != nil {
+		if now, err := look(); err != nil {
 			notes = append(notes, "its result is not kept, because "+err.Error())
 		} else if after = &now; now.Key != print.Key {
 			notes = append(notes, "its result is not kept, because "+print.Diff(now)+" changed while it ran. If the check writes that itself, and it does not matter for the result, name it with -ignore")
@@ -126,8 +144,11 @@ func onceGot(x execFlags, t *once.Turn, p once.Print, argv []string) error {
 	g := t.Got
 	age := time.Since(g.At).Round(time.Second)
 	if *x.asJSON {
-		if err := printJSON(map[string]any{"once": map[string]any{"ran": false, "shared": t.Shared, "age_sec": age.Seconds(),
-			"waited_sec": t.Waited.Seconds(), "look_sec": p.Seconds, "result": g, "argv": argv}}); err != nil {
+		dir, _ := os.Getwd()
+		r := meter.Result{Argv: argv, Dir: dir, ExitCode: g.Exit, WallSec: g.WallSec, LogPath: g.LogPath, Tail: g.Tail,
+			Start: g.At.Add(-time.Duration(g.WallSec * float64(time.Second)))}
+		if err := printJSON(map[string]any{"result": r, "once": map[string]any{"ran": false, "shared": t.Shared,
+			"age_sec": age.Seconds(), "waited_sec": t.Waited.Seconds(), "look_sec": p.Seconds}}); err != nil {
 			return err
 		}
 	} else {

@@ -192,6 +192,17 @@ func TestARunnerThatDiedIsReplaced(t *testing.T) {
 	if turn := begin(t, b, k1); turn.Got != nil {
 		t.Errorf("%+v", turn.Got)
 	}
+	// One whose beat lies far in the future: the clock was set back. It must not hold everybody up.
+	if err := change(b, "k3", func(e *entry) { e.Runner = &runner{"0123", 1, time.Now().Add(24 * time.Hour).UTC()} }); err != nil {
+		t.Fatal(err)
+	}
+	soon, stop3 := context.WithTimeout(context.Background(), 5*time.Second)
+	defer stop3()
+	if turn, err := b.Begin(soon, Ask{Print: Print{Key: "k3"}, MaxAge: time.Hour}); err != nil {
+		t.Errorf("waited for a runner from the future: %v", err)
+	} else {
+		end(turn)
+	}
 	// One that beats is waited for, until the caller gives up.
 	if err := change(b, "k2", func(e *entry) { e.Runner = &runner{"0123", 1, time.Now().UTC()} }); err != nil {
 		t.Fatal(err)
@@ -202,6 +213,49 @@ func TestARunnerThatDiedIsReplaced(t *testing.T) {
 	_, err := b.Begin(ctx, Ask{Print: Print{Key: "k2"}, MaxAge: time.Hour, Note: func(string) { noted++ }})
 	if err == nil || noted != 1 {
 		t.Errorf("did not wait for a live runner: %v, told %d time(s)", err, noted)
+	}
+}
+
+// The wait can be long. If the files changed meanwhile, the other run was about other files.
+func TestFilesThatChangeDuringTheWait(t *testing.T) {
+	b := quick(t)
+	turn := begin(t, b, k1)
+	waiting := make(chan *Turn)
+	go func() {
+		w, err := b.Begin(context.Background(), Ask{Print: k1.Print, MaxAge: time.Hour,
+			Again: func() (Print, error) { return Print{Key: "k9", What: "w"}, nil }})
+		if err != nil {
+			t.Error(err)
+		}
+		waiting <- w
+	}()
+	time.Sleep(30 * time.Millisecond)
+	if _, _, err := turn.Finish(Result{Exit: 0}, &k1.Print); err != nil {
+		t.Error(err)
+	}
+	w := <-waiting
+	defer end(w)
+	if w == nil || w.Got != nil || w.Print().Key != "k9" {
+		t.Errorf("took a result about the files as they were before: %+v", w)
+	}
+}
+
+// A run asked for with -fresh goes on beside another one, and neither takes the other's place.
+func TestTwoRunsBesideEachOther(t *testing.T) {
+	b := quick(t)
+	first := begin(t, b, k1)
+	fresh := k1
+	fresh.Fresh = true
+	second := begin(t, b, fresh)
+	time.Sleep(5 * beatEvery)
+	if e, err := b.read("k1"); err != nil || e.Runner == nil || e.Runner.Token != second.token {
+		t.Errorf("the first one's beat took the place: %+v, %v", e.Runner, err)
+	}
+	if _, _, err := first.Finish(Result{Exit: 0}, &k1.Print); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := b.read("k1"); err != nil || e.Runner == nil || e.Runner.Token != second.token {
+		t.Errorf("the first one's end removed the second: %+v, %v", e.Runner, err)
 	}
 }
 

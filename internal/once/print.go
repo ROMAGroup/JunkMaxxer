@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,8 +24,11 @@ type Look struct {
 	Dir    string   // where the command runs
 	Argv   []string // the command
 	Env    []string // its environment, before JunkMaxxer adds its job limits
+	Raw    bool     // it runs without the job limits
+	Commit bool     // the commit and the tags matter too
 	Ignore []string // folders and files, relative to the top of the project, that do not matter
-	With   []string // files and folders outside the project, or that Git hides, that do matter
+	With   []string // files and folders, relative to Dir, that matter although they would not count
+	Notes  string   // folder to remember in what was read, so that the next look is quick ("" = none)
 	Secret []byte   // keys the hashes of environment values, which can be secrets
 }
 
@@ -49,11 +51,10 @@ func (u Unsure) Error() string { return u.Why }
 
 func unsure(format string, a ...any) error { return Unsure{fmt.Sprintf(format, a...)} }
 
-// Limits on what is read to look at files that Git does not track. Variables only for the tests.
+// Above these, looking costs more than it can save. Variables only for the tests.
 var (
-	contentBytes int64 = 64 << 20 // up to here their content counts, above it size and time
-	contentFiles       = 5000
-	mostFiles          = 50000 // above this, looking costs more than it can save
+	mostFiles       = 100000
+	mostBytes int64 = 512 << 20 // to read in one look; what was read before does not count
 )
 
 // caches are folders that tools fill for their own speed. A folder that holds a CACHEDIR.TAG
@@ -85,6 +86,9 @@ var toolFiles = []string{".rustup/settings.toml", ".rustup/update-hashes", ".pye
 var stateful = set("--lf", "--last-failed", "--ff", "--failed-first", "--nf", "--new-first", "--sw", "--stepwise",
 	"--watch", "--watchAll", "--onlyChanged", "--onlyFailures")
 
+// judges are jm's commands that must never be answered from an earlier result.
+var judges = set("check", "grade", "verify", "judge", "lab", "bench", "tune", "hwtest", "probe", "evolve", "once", "exec")
+
 func set(names ...string) map[string]bool {
 	m := map[string]bool{}
 	for _, n := range names {
@@ -99,15 +103,18 @@ func Take(l Look) (Print, error) {
 	if len(l.Argv) == 0 {
 		return Print{}, errors.New("no command")
 	}
-	for _, a := range l.Argv {
-		for _, w := range strings.Fields(a) { // sh -c "pytest --lf" is one argument
-			if name, _, _ := strings.Cut(w, "="); stateful[name] {
-				return Print{}, unsure("%s makes the run depend on earlier runs, or never end", name)
-			}
-		}
+	var words []string
+	for _, a := range l.Argv { // sh -c "cd x && pytest --lf" is one argument
+		words = append(words, strings.FieldsFunc(a, func(r rune) bool { return strings.ContainsRune(" \t\r\n;&|()'\"`", r) })...)
 	}
-	if base := strings.TrimSuffix(filepath.Base(l.Argv[0]), ".exe"); base == "jm" {
-		return Print{}, unsure("jm's own commands measure or judge, so they always run")
+	for i, w := range words {
+		if name, _, _ := strings.Cut(w, "="); stateful[name] {
+			return Print{}, unsure("%s makes the run depend on earlier runs, or never end", name)
+		}
+		base := strings.TrimSuffix(w[strings.LastIndexAny(w, `/\`)+1:], ".exe")
+		if base == "jm" && (i == 0 || i+1 < len(words) && judges[words[i+1]]) { // not: go test ./cmd/jm
+			return Print{}, unsure("jm's own commands measure or judge, so they always run")
+		}
 	}
 	dir, err := filepath.Abs(l.Dir)
 	if err != nil {
@@ -120,42 +127,42 @@ func Take(l Look) (Print, error) {
 	if err != nil {
 		return Print{}, err
 	}
-	p := Print{Root: root, Env: envPrint(l.Env, root, l.Secret)}
-	var files, extra []string
-	var ferr, xerr, terr error
+	p := Print{Root: root, Env: envPrint(l.Env, root, os.Getenv("PATHEXT") != "", l.Secret)}
+	notes := ""
+	if l.Notes != "" {
+		notes = filepath.Join(l.Notes, "seen-"+digest([]string{root})[:16]+".json")
+	}
+	l.Dir = dir
+	var files []string
+	var ferr, terr error
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() {
-		defer wg.Done()
-		var ignored []string
-		if git {
-			if files, ignored, ferr = tracked(root); ferr != nil {
-				return
-			}
-		}
-		extra, xerr = hidden(root, git, ignored, l.Ignore, l.With)
-	}()
-	go func() {
-		defer wg.Done()
-		p.Tools, terr = toolPrint(l.Argv[0], dir, root)
-	}()
+	go func() { defer wg.Done(); files, ferr = projectFiles(root, git, l, notes) }()
+	go func() { defer wg.Done(); p.Tools, terr = toolPrint(l.Argv[0], dir, root) }()
 	wg.Wait()
-	if err := errors.Join(ferr, xerr, terr); err != nil {
-		for _, e := range []error{ferr, xerr, terr} {
-			var u Unsure
-			if errors.As(e, &u) {
-				return p, u
-			}
+	if err := errors.Join(ferr, terr); err != nil {
+		var u Unsure
+		if errors.As(err, &u) {
+			return p, u
 		}
 		return p, unsure("the project could not be read: %v", err)
 	}
-	p.Count = len(files) + len(extra)
-	p.Files = digest(append(append(files, "--"), extra...))
+	if l.Commit {
+		for _, args := range [][]string{{"rev-parse", "HEAD"}, {"for-each-ref", "refs/tags"}} {
+			out, err := runGit(dir, args...)
+			if err != nil {
+				return p, unsure("the commit is not known: %v", err)
+			}
+			files = append(files, "commit "+string(out))
+		}
+	}
+	p.Count = len(files)
+	p.Files = digest(files)
 	sub, err := filepath.Rel(root, dir)
 	if err != nil {
 		return p, err
 	}
-	cmd := append([]string{"jm-once/1", runtime.GOOS, runtime.GOARCH, filepath.ToSlash(sub),
+	cmd := append([]string{"jm-once/2", fmt.Sprint(l.Raw, l.Commit), runtime.GOOS, runtime.GOARCH, filepath.ToSlash(sub),
 		strconv.Itoa(len(l.Argv))}, l.Argv...)
 	cmd = append(append(append(cmd, "ignore"), l.Ignore...), "with")
 	cmd = append(cmd, l.With...)
@@ -181,11 +188,13 @@ func digest(parts []string) string {
 
 // envPrint covers every variable except those of the terminal and the agent's session. The project's
 // own path is taken out of the values, so that two worktrees of one project look alike.
-func envPrint(env []string, root string, secret []byte) map[string]string {
+func envPrint(env []string, root string, fold bool, secret []byte) map[string]string {
 	values := map[string][]string{}
 	for _, kv := range env {
 		k, v, ok := strings.Cut(kv, "=")
-		k = strings.ToUpper(k) // Windows shells spell PATH in their own ways
+		if fold { // Windows shells spell PATH in their own ways, and mean the same variable
+			k = strings.ToUpper(k)
+		}
 		if !ok || k == "" || sessionVars[k] || slices.ContainsFunc(sessionPrefixes, func(p string) bool { return strings.HasPrefix(k, p) }) {
 			continue
 		}
@@ -206,9 +215,9 @@ func envPrint(env []string, root string, secret []byte) map[string]string {
 	return out
 }
 
-func runGit(dir string, stdin io.Reader, args ...string) ([]byte, error) {
+func runGit(dir string, args ...string) ([]byte, error) {
 	c := exec.Command("git", append([]string{"-c", "core.fsmonitor=false", "-c", "core.quotepath=false"}, args...)...)
-	c.Dir, c.Stdin = dir, stdin
+	c.Dir = dir
 	// No lock on the index: somebody may be committing right now.
 	c.Env = append(os.Environ(), "GIT_OPTIONAL_LOCKS=0", "LC_ALL=C")
 	var errb bytes.Buffer
@@ -220,18 +229,10 @@ func runGit(dir string, stdin io.Reader, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-func fields(out []byte) []string {
-	s := strings.TrimSuffix(string(out), "\x00")
-	if s == "" {
-		return nil
-	}
-	return strings.Split(s, "\x00")
-}
-
 // top finds the project: the folder around dir that Git manages, or else dir itself.
 func top(dir string) (root string, git bool, err error) {
 	if os.Getenv("GIT_DIR") != "" || os.Getenv("GIT_WORK_TREE") != "" {
-		out, err := runGit(dir, nil, "rev-parse", "--show-toplevel")
+		out, err := runGit(dir, "rev-parse", "--show-toplevel")
 		if err != nil {
 			return "", false, unsure("GIT_DIR or GIT_WORK_TREE is set, and there is no project there: %v", err)
 		}
@@ -248,277 +249,9 @@ func top(dir string) (root string, git bool, err error) {
 	}
 }
 
-// tracked lists what Git knows about, as "mode blob path", and the paths that it ignores. A file that was changed or is new gets
-// the blob it would have after `git add`, so a check that passed before a commit still counts after
-// it. Git decides from its index which files to read, so an unchanged project is not read again.
-func tracked(root string) (list, ignored []string, err error) {
-	var index, status []byte
-	var ierr, serr error
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); index, ierr = runGit(root, nil, "ls-files", "-s", "-v", "-z") }()
-	go func() {
-		defer wg.Done()
-		status, serr = runGit(root, nil, "status", "--porcelain=v2", "-z", "--untracked-files=all", "--ignored=matching", "--no-renames", "--ignore-submodules=none")
-	}()
-	wg.Wait()
-	if err := errors.Join(ierr, serr); err != nil {
-		return nil, nil, err
-	}
-	have := map[string]string{} // path to "mode blob"
-	var read []string           // paths whose content has to be hashed
-	for _, e := range fields(index) {
-		meta, path, ok := strings.Cut(e, "\t")
-		f := strings.Fields(meta) // tag mode blob stage
-		if !ok || len(f) != 4 {
-			return nil, nil, unsure("git's list of files has a line that jm cannot read")
-		}
-		have[path] = f[1] + " " + f[2]
-		if f[0] != "H" && f[0] != "M" { // skip-worktree or assume-unchanged: Git does not look at the file
-			delete(have, path)
-			if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path))); err == nil {
-				read = append(read, path)
-			}
-		}
-		if f[1] == "160000" {
-			if _, err := os.Lstat(filepath.Join(root, filepath.FromSlash(path), ".git")); err == nil {
-				have[path] += " checked out"
-			}
-		}
-	}
-	for _, e := range fields(status) {
-		kind, rest, _ := strings.Cut(e, " ")
-		switch kind {
-		case "?":
-			read = append(read, rest)
-		case "!":
-			ignored = append(ignored, rest)
-		case "1", "u":
-			n := 7 // fields between the kind and the path
-			if kind == "u" {
-				n = 9
-			}
-			f := strings.SplitN(rest, " ", n+1)
-			if len(f) != n+1 || len(f[0]) != 2 {
-				return nil, nil, unsure("git's status has a line that jm cannot read")
-			}
-			path := f[n]
-			if f[1][0] == 'S' && strings.Trim(f[1][2:], ".") != "" {
-				return nil, nil, unsure("the submodule %s has changes of its own", path)
-			}
-			switch {
-			case f[1][0] == 'S' && f[0][1] != '.':
-				return nil, nil, unsure("the submodule %s is not at the commit it is recorded at", path)
-			case f[0][1] == 'D':
-				delete(have, path)
-			case f[0][1] != '.':
-				read = append(read, path)
-			}
-		default:
-			return nil, nil, unsure("git's status has a line that jm cannot read")
-		}
-	}
-	slices.Sort(read)
-	read = slices.Compact(read)
-	var names []string
-	for _, path := range read {
-		if strings.ContainsAny(path, "\n\r") {
-			return nil, nil, unsure("a file name holds a line break")
-		}
-		if strings.HasSuffix(path, "/") {
-			return nil, nil, unsure("%s is a repository of its own inside this one", path)
-		}
-		full := filepath.Join(root, filepath.FromSlash(path))
-		st, err := os.Lstat(full)
-		if errors.Is(err, fs.ErrNotExist) {
-			delete(have, path) // a file that git status still saw, or one of an unfinished merge
-			continue
-		}
-		if err != nil {
-			return nil, nil, err
-		}
-		if st.Mode()&fs.ModeSymlink != 0 {
-			to, err := os.Readlink(full)
-			if err != nil {
-				return nil, nil, err
-			}
-			have[path] = "120000 to " + filepath.ToSlash(to)
-			continue
-		}
-		if !st.Mode().IsRegular() {
-			return nil, nil, unsure("%s is neither a file nor a link", path)
-		}
-		have[path] = "100644 "
-		if st.Mode()&0o100 != 0 {
-			have[path] = "100755 "
-		}
-		names = append(names, path)
-	}
-	if len(names) > 0 {
-		out, err := runGit(root, strings.NewReader(strings.Join(names, "\n")+"\n"), "hash-object", "--stdin-paths")
-		if err != nil {
-			return nil, nil, err
-		}
-		blobs := strings.Fields(string(out))
-		if len(blobs) != len(names) {
-			return nil, nil, unsure("git hashed %d of %d changed files", len(blobs), len(names))
-		}
-		for i, path := range names {
-			have[path] += blobs[i]
-		}
-	}
-	list = make([]string, 0, len(have))
-	for path, what := range have {
-		if strings.HasPrefix(what, "120000") {
-			// The link is tracked, what it points at outside the project is not.
-			if real, err := filepath.EvalSymlinks(filepath.Join(root, filepath.FromSlash(path))); err == nil && !inside(root, real) {
-				return nil, nil, unsure("the link %s leads out of the project", path)
-			}
-		}
-		list = append(list, what+" "+path)
-	}
-	slices.Sort(list)
-	return list, ignored, nil
-}
-
 func inside(root, p string) bool {
 	rel, err := filepath.Rel(root, p)
 	return err == nil && filepath.IsLocal(rel)
-}
-
-// hidden lists what matters although Git does not track it: ignored files such as .env, ignored
-// folders that are neither a tool's cache nor installed packages, and what the caller named.
-func hidden(root string, git bool, ignored, ignore, with []string) ([]string, error) {
-	h := &hider{root: root, git: git}
-	for _, i := range ignore {
-		h.ignore = append(h.ignore, strings.Trim(filepath.ToSlash(filepath.Clean(i)), "/"))
-	}
-	if git {
-		for _, rel := range ignored {
-			if err := h.add(strings.TrimSuffix(rel, "/"), filepath.Join(root, filepath.FromSlash(rel)), false); err != nil {
-				return nil, err
-			}
-		}
-	} else if err := h.walk(".", root); err != nil {
-		return nil, err
-	}
-	for _, w := range with {
-		p := w
-		if !filepath.IsAbs(p) {
-			p = filepath.Join(root, p)
-		}
-		if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
-			h.lines = append(h.lines, "with "+w+" is not there")
-			continue
-		}
-		if err := h.add("with "+filepath.ToSlash(w), p, true); err != nil {
-			return nil, err
-		}
-	}
-	return h.finish()
-}
-
-type hidingFile struct {
-	rel, path string
-	size      int64
-	at        time.Time
-}
-
-type hider struct {
-	root   string
-	git    bool
-	ignore []string
-	files  []hidingFile
-	lines  []string
-	depth  int
-}
-
-func (h *hider) ignored(rel string) bool {
-	return slices.ContainsFunc(h.ignore, func(i string) bool { return rel == i || strings.HasPrefix(rel, i+"/") })
-}
-
-// add takes in one file or folder. named: the caller asked for it, so it is read whatever its name.
-func (h *hider) add(rel, path string, named bool) error {
-	base := filepath.Base(path)
-	if !named && (h.ignored(rel) || caches[base] || strings.HasSuffix(base, ".pyc") || strings.HasSuffix(base, ".tsbuildinfo")) {
-		return nil
-	}
-	st, err := os.Stat(path) // follows links: node_modules is often one to the main checkout
-	if err != nil {
-		if to, lerr := os.Readlink(path); lerr == nil {
-			h.lines = append(h.lines, rel+" is a dead link to "+to)
-			return nil
-		}
-		if errors.Is(err, fs.ErrNotExist) {
-			return nil // gone since it was listed
-		}
-		return err
-	}
-	if st.IsDir() {
-		if !named {
-			if _, err := os.Stat(filepath.Join(path, "CACHEDIR.TAG")); err == nil && !isVenv(path) {
-				return nil
-			}
-			if line, ok := packages(path); ok {
-				h.lines = append(h.lines, rel+" "+line)
-				return nil
-			}
-		}
-		return h.walk(rel, path)
-	}
-	if !st.Mode().IsRegular() {
-		h.lines = append(h.lines, rel+" "+st.Mode().String())
-		return nil
-	}
-	if h.files = append(h.files, hidingFile{rel, path, st.Size(), st.ModTime()}); len(h.files) > mostFiles {
-		return unsure("there are more than %d files that Git does not track; name folders that do not matter with -ignore", mostFiles)
-	}
-	return nil
-}
-
-func (h *hider) walk(rel, path string) error {
-	if h.depth++; h.depth > 60 {
-		return unsure("%s goes too deep, or holds a link to itself", rel)
-	}
-	defer func() { h.depth-- }()
-	es, err := os.ReadDir(path)
-	if err != nil {
-		return err
-	}
-	for _, e := range es {
-		sub := e.Name()
-		if rel != "." {
-			sub = rel + "/" + sub
-		}
-		if err := h.add(sub, filepath.Join(path, e.Name()), false); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (h *hider) finish() ([]string, error) {
-	var total int64
-	for _, f := range h.files {
-		total += f.size
-	}
-	read := total <= contentBytes && len(h.files) <= contentFiles
-	if !h.git && !read {
-		return nil, unsure("without Git, a project of %d files and %d MB takes too long to compare", len(h.files), total>>20)
-	}
-	for _, f := range h.files {
-		if !read {
-			h.lines = append(h.lines, fmt.Sprintf("%s %d %d", f.rel, f.size, f.at.UnixNano()))
-			continue
-		}
-		sum, err := hashFile(f.path)
-		if err != nil {
-			return nil, err
-		}
-		h.lines = append(h.lines, f.rel+" "+sum)
-	}
-	slices.Sort(h.lines)
-	return h.lines, nil
 }
 
 func hashFile(path string) (string, error) {
@@ -539,35 +272,44 @@ func isVenv(dir string) bool {
 	return err == nil
 }
 
-// packages recognises a folder of installed packages and describes it by the list its installer
+// packages recognises a folder of installed packages and describes it by the lists its installer
 // keeps, instead of by its tens of thousands of files.
 func packages(dir string) (string, bool) {
-	for _, m := range []string{".package-lock.json", ".modules.yaml", ".yarn-state.yml", ".yarn-integrity", "composer/installed.json"} {
+	var found []string
+	for _, m := range []string{".package-lock.json", ".modules.yaml", ".pnpm/lock.yaml", ".yarn-state.yml", ".yarn-integrity", "composer/installed.json"} {
 		if sum, err := hashFile(filepath.Join(dir, filepath.FromSlash(m))); err == nil {
-			return "packages " + m + " " + sum, true
+			found = append(found, m+" "+sum)
 		}
 	}
-	if !isVenv(dir) {
-		return "", false
-	}
-	cfg, err := hashFile(filepath.Join(dir, "pyvenv.cfg"))
-	if err != nil {
-		return "", false
-	}
-	var names []string // name-version.dist-info says what is installed
-	for _, pat := range []string{"Lib/site-packages/*", "lib/python*/site-packages/*"} {
-		got, _ := filepath.Glob(filepath.Join(dir, filepath.FromSlash(pat)))
-		for _, g := range got {
-			n := filepath.Base(g)
-			if strings.HasSuffix(n, ".pth") { // where editable installs point
-				sum, _ := hashFile(g)
-				n += " " + sum
+	if isVenv(dir) {
+		cfg, err := hashFile(filepath.Join(dir, "pyvenv.cfg"))
+		if err != nil {
+			return "", false
+		}
+		found = append(found, "venv "+cfg)
+		sites := []string{filepath.Join(dir, "Lib", "site-packages")}
+		lib := filepath.Join(dir, "lib")
+		es, _ := os.ReadDir(lib)
+		for _, e := range es {
+			sites = append(sites, filepath.Join(lib, e.Name(), "site-packages"))
+		}
+		for _, site := range sites {
+			es, _ := os.ReadDir(site)
+			for _, e := range es { // name-version.dist-info says what is installed
+				n := e.Name()
+				if strings.HasSuffix(n, ".pth") || strings.HasSuffix(n, ".egg-link") { // where editable installs point
+					sum, _ := hashFile(filepath.Join(site, n))
+					n += " " + sum
+				}
+				found = append(found, n)
 			}
-			names = append(names, n)
 		}
 	}
-	slices.Sort(names)
-	return "packages venv " + cfg + " " + digest(slices.Compact(names)), true
+	if len(found) == 0 {
+		return "", false
+	}
+	slices.Sort(found)
+	return "packages " + digest(slices.Compact(found)), true
 }
 
 // toolPrint covers the command itself and the usual toolchains on PATH, by place, size and time.

@@ -241,10 +241,10 @@ func TestWithoutGit(t *testing.T) {
 	if after := take(t, l); after.Key == before.Key {
 		t.Error("an edit did not count")
 	}
-	defer func(n int) { contentFiles = n }(contentFiles)
-	contentFiles = 1
+	defer func(n int64) { mostBytes = n }(mostBytes)
+	mostBytes = 1
 	if _, err := Take(l); !isUnsure(err) {
-		t.Errorf("too many files to compare: %v", err)
+		t.Errorf("too much to read: %v", err)
 	}
 }
 
@@ -256,7 +256,8 @@ func isUnsure(err error) bool {
 func TestWhenItCannotTellItSaysSo(t *testing.T) {
 	dir, l := project(t)
 	for _, argv := range [][]string{{"pytest", "--lf"}, {"sh", "-c", "cd x && pytest --stepwise"}, {"vitest", "--watch=true"},
-		{"jm", "check"}, {filepath.Join("bin", "jm.exe"), "bench"}, {"no-such-program-here"}} {
+		{"jm", "check"}, {filepath.Join("bin", "jm.exe"), "bench"}, {"sh", "-c", "cd x; ./bin/jm check -strict"},
+		{"go", "run", "./cmd/jm", "check"}, {"no-such-program-here"}} {
 		if _, err := Take(Look{Dir: dir, Argv: argv}); !isUnsure(err) {
 			t.Errorf("%v: %v", argv, err)
 		}
@@ -270,14 +271,16 @@ func TestWhenItCannotTellItSaysSo(t *testing.T) {
 		t.Errorf("too many ignored files: %v", err)
 	}
 	mostFiles = 1000
-	inner := filepath.Join(dir, "inner")
-	put(t, inner, "x", "1")
-	git(t, inner, "init", "-q")
-	if _, err := Take(l); !isUnsure(err) {
-		t.Errorf("a repository inside the repository: %v", err)
+	l.With = []string{"no-such-file"}
+	if _, err := Take(l); !isUnsure(err) || !strings.Contains(err.Error(), "no-such-file") {
+		t.Errorf("-with a name that is not there: %v", err)
+	}
+	if _, err := Take(Look{Dir: dir, Argv: []string{"go", "test", "./cmd/jm"}}); err != nil {
+		t.Errorf("testing a package that is called jm: %v", err)
 	}
 }
 
+// A submodule's files are files of the project like any others, those that it ignores too.
 func TestSubmodules(t *testing.T) {
 	lib, _ := project(t)
 	dir, l := project(t)
@@ -285,17 +288,173 @@ func TestSubmodules(t *testing.T) {
 	git(t, dir, "commit", "-q", "-m", "lib")
 	before := take(t, l)
 	put(t, dir, "lib/a.go", "package a // changed\n")
-	if _, err := Take(l); !isUnsure(err) {
-		t.Errorf("a submodule with changes: %v", err)
-	}
+	edited := take(t, l)
+	mustDiffer(t, "an edit in a submodule", l, before)
 	git(t, filepath.Join(dir, "lib"), "commit", "-q", "-am", "moved")
-	if _, err := Take(l); !isUnsure(err) {
-		t.Errorf("a submodule at another commit: %v", err)
+	if after := take(t, l); after.Key != edited.Key {
+		t.Error("a commit in the submodule changed the key")
 	}
-	git(t, dir, "commit", "-q", "-am", "lib moved")
+	put(t, dir, "lib/__pycache__/x", "1")
+	if after := take(t, l); after.Key != edited.Key {
+		t.Error("a cache in the submodule counted")
+	}
+	put(t, dir, "lib/.env", "K=1\n")
+	mustDiffer(t, "an ignored file in a submodule", l, edited)
+}
+
+func mustDiffer(t *testing.T, what string, l Look, before Print) {
+	t.Helper()
 	if after := take(t, l); after.Key == before.Key {
-		t.Error("a new commit of the submodule did not count")
+		t.Errorf("the key stayed the same after %s", what)
 	}
+}
+
+// What Git does not call a change, but a check can see.
+func TestWhatGitHides(t *testing.T) {
+	t.Run("line endings", func(t *testing.T) {
+		dir, l := project(t)
+		put(t, dir, ".gitattributes", "* text=auto\n")
+		git(t, dir, "add", ".")
+		git(t, dir, "commit", "-q", "-m", "attr")
+		before := take(t, l)
+		put(t, dir, "a.go", "package a\r\n")
+		mustDiffer(t, "LF became CRLF", l, before)
+	})
+	t.Run("a filter such as LFS", func(t *testing.T) {
+		dir, l := project(t)
+		put(t, dir, ".gitattributes", "*.bin filter=strip\n")
+		put(t, dir, "x.bin", "pointer\n")
+		git(t, dir, "config", "filter.strip.clean", "sed s/real/pointer/")
+		git(t, dir, "add", ".")
+		git(t, dir, "commit", "-q", "-m", "attr")
+		before := take(t, l)
+		put(t, dir, "x.bin", "real\n")
+		mustDiffer(t, "the pointer became the content", l, before)
+	})
+	t.Run("the other spelling of a name", func(t *testing.T) {
+		dir, l := project(t)
+		git(t, dir, "config", "core.ignorecase", "true")
+		before := take(t, l)
+		if err := os.Rename(filepath.Join(dir, "a.go"), filepath.Join(dir, "A.go")); err != nil {
+			t.Fatal(err)
+		}
+		mustDiffer(t, "a.go became A.go", l, before)
+	})
+	t.Run("a file in a conflict", func(t *testing.T) {
+		dir, l := project(t)
+		git(t, dir, "checkout", "-q", "-b", "other")
+		git(t, dir, "rm", "-q", "a.go")
+		git(t, dir, "commit", "-q", "-m", "del")
+		git(t, dir, "checkout", "-q", "-")
+		put(t, dir, "a.go", "package a // ours\n")
+		git(t, dir, "commit", "-q", "-am", "ours")
+		if gitErr(dir, "merge", "other") == nil {
+			t.Fatal("no conflict")
+		}
+		before := take(t, l)
+		put(t, dir, "a.go", "package a // edited\n")
+		mustDiffer(t, "an edit of a file that they deleted", l, before)
+	})
+}
+
+func TestTheCommitCountsWhenAskedFor(t *testing.T) {
+	dir, l := project(t)
+	l.Commit = true
+	before := take(t, l)
+	git(t, dir, "commit", "-q", "--allow-empty", "-m", "two")
+	mustDiffer(t, "a commit", l, before)
+	before = take(t, l)
+	git(t, dir, "tag", "v1")
+	mustDiffer(t, "a tag", l, before)
+}
+
+func TestRawIsAnotherRun(t *testing.T) {
+	_, l := project(t)
+	before := take(t, l)
+	l.Raw = true
+	mustDiffer(t, "leaving out the job limits", l, before)
+}
+
+func TestVirtualEnvironments(t *testing.T) {
+	dir, l := project(t)
+	odd := filepath.Join(filepath.Dir(dir), "p[1]") // means something in a file pattern
+	if err := os.Rename(dir, odd); err != nil {
+		t.Fatal(err)
+	}
+	l.Dir = odd
+	const site = ".venv/lib/python3.12/site-packages/"
+	put(t, odd, ".venv/pyvenv.cfg", "version = 3")
+	put(t, odd, ".venv/CACHEDIR.TAG", "uv writes one, and yet it is not a cache")
+	put(t, odd, site+"x-1.0.dist-info/METADATA", "x")
+	before := take(t, l)
+	put(t, odd, site+"y-2.0.dist-info/METADATA", "y")
+	mustDiffer(t, "a new package", l, before)
+	put(t, odd, site+"e.pth", "/one")
+	before = take(t, l)
+	put(t, odd, site+"e.pth", "/two")
+	mustDiffer(t, "an editable install that points elsewhere", l, before)
+}
+
+func TestTheVersionAFileChooses(t *testing.T) {
+	_, l := project(t)
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("USERPROFILE", h)
+	put(t, h, ".rustup/settings.toml", "default = stable")
+	before := take(t, l)
+	put(t, h, ".rustup/settings.toml", "default = nightly")
+	mustDiffer(t, "another default toolchain", l, before)
+}
+
+func TestTheRightToRunAFile(t *testing.T) {
+	dir, l := project(t)
+	before := take(t, l)
+	if err := os.Chmod(filepath.Join(dir, "a.go"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if st, err := os.Stat(filepath.Join(dir, "a.go")); err != nil || st.Mode()&0o100 == 0 {
+		t.Skip("this file system has no such right")
+	}
+	mustDiffer(t, "chmod +x", l, before)
+}
+
+// The notes of what was read make the next look quick. They must not make it blind.
+func TestRememberedFiles(t *testing.T) {
+	dir, l := project(t)
+	l.Notes = t.TempDir()
+	old := time.Now().Add(-time.Hour).Truncate(time.Second)
+	for _, n := range []string{"a.go", "sub/b.go", ".gitignore"} {
+		if err := os.Chtimes(filepath.Join(dir, n), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	plainKey := take(t, Look{Dir: l.Dir, Argv: l.Argv, Env: l.Env})
+	before := take(t, l)
+	notes, _ := filepath.Glob(filepath.Join(l.Notes, "seen-*.json"))
+	if len(notes) != 1 {
+		t.Fatalf("notes: %v", notes)
+	}
+	var m map[string]seen
+	if err := readJSON(notes[0], &m); err != nil || len(m) != 3 {
+		t.Fatalf("remembered %v, %v", m, err)
+	}
+	if again := take(t, l); again.Key != before.Key || plainKey.Key != before.Key {
+		t.Error("remembering changed the key")
+	}
+	put(t, dir, "a.go", "package b\n") // as long as before, but written now
+	mustDiffer(t, "an edit of the same length", l, before)
+	if err := readJSON(notes[0], &m); err != nil {
+		t.Fatal(err)
+	}
+	m = map[string]seen{}
+	_ = readJSON(notes[0], &m)
+	if _, ok := m[filepath.Join(take(t, l).Root, "a.go")]; ok {
+		t.Error("a file that was written a moment ago is remembered; a second write could go unseen")
+	}
+	if err := os.WriteFile(notes[0], []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustDiffer(t, "damaged notes", l, before) // a.go still is another one
 }
 
 func TestLinks(t *testing.T) {
@@ -306,9 +465,9 @@ func TestLinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(outside, "data"), filepath.Join(dir, "link")); err != nil {
 		t.Skipf("no links here: %v", err)
 	}
-	if _, err := Take(l); !isUnsure(err) {
-		t.Errorf("a link out of the project: %v", err)
-	}
+	first := take(t, l)
+	put(t, outside, "data", "2")
+	mustDiffer(t, "an edit behind a link out of the project", l, first)
 	os.Remove(filepath.Join(dir, "link"))
 	// node_modules linked to that of the main checkout: what it leads to counts.
 	os.Symlink(filepath.Join(outside, "mods"), filepath.Join(dir, "node_modules"))
@@ -345,11 +504,11 @@ func TestToolsArePartOfTheKey(t *testing.T) {
 
 // The environment can hold secrets, and records lie on disk.
 func TestNoValueIsStored(t *testing.T) {
-	e := envPrint([]string{"API_KEY=hunter2hunter2"}, "/p", []byte("k"))
+	e := envPrint([]string{"API_KEY=hunter2hunter2"}, "/p", true, []byte("k"))
 	if len(e) != 1 || strings.Contains(e["API_KEY"], "hunter2") {
 		t.Errorf("stored %v", e)
 	}
-	if f := envPrint([]string{"API_KEY=hunter2hunter2"}, "/p", []byte("another")); f["API_KEY"] == e["API_KEY"] {
+	if f := envPrint([]string{"API_KEY=hunter2hunter2"}, "/p", true, []byte("another")); f["API_KEY"] == e["API_KEY"] {
 		t.Error("the hash does not depend on this machine's key, so it could be looked up")
 	}
 }
