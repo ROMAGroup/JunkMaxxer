@@ -23,7 +23,7 @@ It needs no setup and no knowledge of the language.
 
 | Compared | How |
 |---|---|
-| The project's files | every file on disk in the Git project, tracked or new, by its bytes, name and right to be run. Submodules too. Committing changes nothing, and another worktree with the same files counts as the same |
+| The project's files | every file on disk in the Git project, tracked or new, by its bytes, name and right to be run. Submodules too. Committing changes nothing, and another worktree with the same files counts as the same (not if Git writes other line endings there) |
 | Files that Git ignores | `.env`, generated files and so on, the same way |
 | Installed packages | by the installer's own lists: `node_modules/.package-lock.json`, pnpm's and Yarn's, a virtual environment's `dist-info` names |
 | The command | program, arguments, the folder it runs in, and whether it is `-raw` |

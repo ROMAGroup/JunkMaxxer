@@ -54,7 +54,7 @@ var template = sync.OnceValues(func() (string, error) {
 			return dir, err
 		}
 	}
-	for _, args := range [][]string{{"init", "-q"}, {"add", "."}, {"commit", "-q", "-m", "one"}} {
+	for _, args := range [][]string{{"init", "-q"}, {"config", "core.autocrlf", "false"}, {"add", "."}, {"commit", "-q", "-m", "one"}} {
 		if err := gitErr(dir, args...); err != nil {
 			return dir, err
 		}

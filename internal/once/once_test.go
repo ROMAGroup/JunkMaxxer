@@ -282,7 +282,7 @@ func TestDamagedAndClearedRecords(t *testing.T) {
 	}
 	run(t, b, k1, 0) // runs, instead of failing or answering
 	live := begin(t, b, Ask{Print: Print{Key: "live"}})
-	if n, err := b.Clear(); err != nil || n != 2 { // the record and "last-w"
+	if n, err := b.Clear(); err != nil || n != 1 { // the note "last-w" is no result
 		t.Errorf("cleared %d, %v", n, err)
 	}
 	if e, _ := b.read("live"); e.Runner == nil {
