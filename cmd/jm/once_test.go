@@ -152,15 +152,14 @@ func TestOnce(t *testing.T) {
 	}
 	t.Setenv("ONCE_HELPER_SLEEPS", "")
 
-	// It said "passed", and something of it still runs: nobody knows how that ends.
+	// It said "passed", and something of it still runs: nobody knows how that ends. The child is told
+	// to end also when a step fails: Windows does not delete a program that runs, and Go deletes this
+	// one when the tests end.
+	t.Cleanup(func() { os.WriteFile(note+".end", nil, 0o600); time.Sleep(200 * time.Millisecond) })
 	t.Setenv("ONCE_HELPER_LEAVES_A_CHILD", "1")
 	step("a check that leaves a child", 11, 0, "")
 	step("is not known", 12, 0, "")
 	t.Setenv("ONCE_HELPER_LEAVES_A_CHILD", "")
-	// Windows does not delete a program that runs, and Go deletes this one when the tests end.
-	if err := os.WriteFile(note+".end", nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	// Stopped for the time it took, which says nothing about the files: no failure to remember.
 	save("a.txt", "4")

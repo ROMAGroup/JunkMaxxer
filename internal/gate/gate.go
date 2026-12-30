@@ -140,6 +140,13 @@ var RequiredTheorems = []string{
 	"JunkMaxxer.Share.never_more_than_asked", "JunkMaxxer.Share.no_overtaking", "JunkMaxxer.Share.late_is_least",
 	"JunkMaxxer.Share.total_append", "JunkMaxxer.Share.lateMB_append", "JunkMaxxer.Share.machine_within_budget",
 	"JunkMaxxer.Share.machine_never_over",
+	"JunkMaxxer.Once.reuse_iff",
+	"JunkMaxxer.Once.waits_only_for_a_runner",
+	"JunkMaxxer.Once.no_second_copy",
+	"JunkMaxxer.Once.step_sound",
+	"JunkMaxxer.Once.fold_sound",
+	"JunkMaxxer.Once.same_answer",
+	"JunkMaxxer.Once.without_the_second_look",
 }
 
 var standardAxioms = []string{"propext", "Classical.choice", "Quot.sound"}

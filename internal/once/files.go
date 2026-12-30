@@ -285,7 +285,11 @@ func memorable(was seen, size int64, at, start time.Time) bool {
 	return size == was.Size && at.UnixNano() == was.At && start.Sub(at) > settled
 }
 
-// read hashes what is not known yet, a few files at a time.
+// readers is how many files are read at once. Most of the time goes on opening them, where a virus
+// scanner looks at each: 16 took 1 ms for a small file where 4 took 2.6 ms.
+const readers = 16
+
+// read hashes what is not known yet.
 func (w *walker) read() error {
 	var total int64
 	for _, j := range w.jobs {
@@ -301,7 +305,7 @@ func (w *walker) read() error {
 	var mu sync.Mutex
 	var failed error
 	var wg sync.WaitGroup
-	for range 4 {
+	for range readers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
