@@ -66,6 +66,10 @@ unmodified 64-bit `bin/jm.exe` and the background service's copy. The smaller bu
 hands out scanned clean the same evening, but **any Windows build can be hit, at any time**. A stick
 picks by processor and is still made if one build is refused (it says which).
 
+It can also remove an installed JunkMaxxer later. The device then no longer answers `jm remote`, and
+`bin` and `service` in JunkMaxxer's folder there lack their programs; the scanner's history names them.
+Installing again brings it back, once the scanner allows it.
+
 Do not switch the scanner off. Compare the file's SHA-256 with the one `jm deploy` prints for Wi-Fi
 (`certutil -hashfile jm.exe SHA256`), and report a false positive to the scanner's maker. The lasting
 fixes, a clean verdict from Microsoft and a code-signing certificate, are both still open.
@@ -96,8 +100,8 @@ These rules are in `internal/rules/deploy.go` and proved in Lean (`proofs/JunkMa
 
 ## Not tested yet
 
-A real cable, a real ssh server, an install on Linux or macOS, a restart of the
-device, and a truly low-spec device. The stick has been used once on a second physical device
+A real cable, a first install over Wi-Fi, a real ssh server, an install on Linux or macOS, a restart
+of the device, and a truly low-spec device. The stick has been used once on a second physical device
 (2026-12-21: Windows, 12 logical CPUs, 8 GB of RAM declared): installed, set up, service running.
 The same device was paired and updated over Wi-Fi (2026-12-22 and 2026-12-29).
 Everything else was run between two separate JunkMaxxer homes on one Windows 11 computer.
