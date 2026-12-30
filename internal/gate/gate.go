@@ -605,9 +605,7 @@ func lastLines(b []byte, n int) []string {
 	lines := strings.Split(strings.TrimRight(strings.ReplaceAll(string(b), "\r\n", "\n"), "\n"), "\n")
 	lines = lines[max(0, len(lines)-n):]
 	for i := range lines {
-		if len(lines[i]) > 300 {
-			lines[i] = lines[i][:300]
-		}
+		lines[i] = clip(lines[i])
 	}
 	return lines
 }
@@ -755,7 +753,8 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		return c
 	}
 	var passed, failed, skipped int
-	var failures, tail []string
+	var failures, tail []string // failures are a package and a test, as in ended
+	said := printed{}
 	pkgs := map[string]string{}
 	late := map[string]bool{}
 	ended := map[string]bool{} // package and test, for every test that reported how it ended
@@ -775,6 +774,12 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		}
 		if ev.Action == "pass" || ev.Action == "fail" || ev.Action == "skip" {
 			ended[ev.Package+" "+ev.Test] = true
+		}
+		if ev.Output != "" {
+			said.add(ev.Package+" "+ev.Test, ev.Output)
+		}
+		if ev.Action == "pass" || ev.Action == "skip" {
+			delete(said, ev.Package+" "+ev.Test)
 		}
 		switch {
 		case ev.Action == "build-output":
@@ -814,7 +819,10 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 	case err != nil || failed > 0 || len(failedPkgs) > 0:
 		c.Status = Fail
 		c.Summary = fmt.Sprintf("%d test(s) failed in %d package(s); %d passed", failed, len(failedPkgs), passed)
-		c.Details = append(failures, lastLines([]byte(strings.Join(tail, "\n")), 15)...)
+		for _, name := range failures {
+			c.Details = append(c.Details, clip(name)) // a test can print a result with any name
+		}
+		c.Details = append(c.Details, lastLines([]byte(strings.Join(tail, "\n")), 15)...)
 		for _, p := range failedPkgs {
 			why := ""
 			if late[p] {
@@ -822,6 +830,7 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 			}
 			c.Details = append(c.Details, "package failed: "+p+why)
 		}
+		c.Details = append(c.Details, said.explain(failures, failedPkgs)...)
 	case len(silent) > 0:
 		c.Status = Fail
 		c.Summary = fmt.Sprintf("Go reported a pass, but %d test(s) or package(s) never gave a result", len(silent))
@@ -839,6 +848,152 @@ func checkTests(ctx context.Context, w where, root string, sealed bool) Check {
 		}
 	}
 	return c
+}
+
+// printed holds what the tests that have not passed printed, by package and test. A failure that does
+// not come back can be explained only by what it said the one time.
+type printed map[string]*lines
+
+// lines keeps the first and the last lines, and how the latest panic began, each for itself: a test
+// that only talks of panics must not push out why it failed.
+type lines struct {
+	first, last, why []*line // a line can be in several
+	now              *line
+	open             bool // now goes on
+}
+
+type line struct {
+	number int
+	text   string
+}
+
+const (
+	keptLines = 10 // of first, last and why each
+	keptTests = 8
+	keptWidth = 300
+)
+
+// frame is what go test itself prints around the output of tests.
+var frame = regexp.MustCompile(`^=== (RUN|PAUSE|CONT|NAME|ATTR|ARTIFACTS) `)
+
+func (p printed) add(key, out string) {
+	l := p[key]
+	if l == nil {
+		l = &lines{}
+		p[key] = l
+	}
+	for _, part := range strings.SplitAfter(out, "\n") {
+		text := strings.TrimRight(part, "\r\n")
+		if part == "" || !l.open && frame.MatchString(text) {
+			continue
+		}
+		l.put(text)
+		l.open = !strings.HasSuffix(part, "\n")
+	}
+}
+
+var panics = regexp.MustCompile(`panic: |fatal error: `)
+
+func (l *lines) put(text string) {
+	at := panics.FindStringIndex(text)
+	if at != nil && at[0] > keptWidth/2 { // it would be cut off with the end of a long line
+		l.put(text[:at[0]])
+		l.open = false
+		l.put(text[at[0]:])
+		return
+	}
+	if l.open && at == nil {
+		l.now.text = clip(l.now.text + clip(text))
+		return
+	}
+	n := 1
+	if l.now != nil {
+		n = l.now.number + 1
+	}
+	l.now = &line{n, clip(text)}
+	if len(l.first) < keptLines {
+		l.first = append(l.first, l.now)
+	}
+	if l.last = append(l.last, l.now); len(l.last) > keptLines {
+		l.last = slices.Delete(l.last, 0, 1)
+	}
+	if at != nil && len(l.why) == keptLines {
+		l.why = nil
+	}
+	if (at != nil || len(l.why) > 0) && len(l.why) < keptLines {
+		l.why = append(l.why, l.now)
+	}
+}
+
+// show puts the kept lines in order and says how many are missing between them.
+func (l *lines) show() (out []string) {
+	all := slices.Concat(l.first, l.why, l.last)
+	slices.SortStableFunc(all, func(a, b *line) int { return a.number - b.number })
+	before := 0
+	for _, x := range slices.Compact(all) {
+		if left := x.number - before - 1; left > 0 {
+			out = append(out, fmt.Sprintf("  (%d lines not kept)", left))
+		}
+		out, before = append(out, "  | "+x.text), x.number
+	}
+	return out
+}
+
+// clip shortens a line and takes out what could move the cursor of a terminal or turn the text round.
+func clip(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if r == '\t' {
+			return ' '
+		}
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, strings.ToValidUTF8(s[:min(len(s), 4*keptWidth)], ""))
+	if r := []rune(s); len(r) > keptWidth {
+		return string(r[:keptWidth])
+	}
+	return s
+}
+
+// explain shows what the failed tests printed, and in a failed package those that never ended (out of
+// time, a panic, an exit). The package's own output is shown when no test of it failed, or when it
+// panicked. Each line is marked: a test can print anything, also what looks like a line of this check.
+func (p printed) explain(failures, failedPkgs []string) (out []string) {
+	failed, some := map[string]bool{}, map[string]bool{}
+	for _, key := range failures {
+		pkg, _, _ := strings.Cut(key, " ")
+		failed[key], some[pkg] = true, true
+	}
+	var hung, own []string
+	for key, l := range p {
+		pkg, test, _ := strings.Cut(key, " ")
+		switch {
+		case !slices.Contains(failedPkgs, pkg) || failed[key]:
+		case test != "":
+			hung = append(hung, key)
+		case !some[pkg] || len(l.why) > 0:
+			own = append(own, key)
+		}
+	}
+	slices.Sort(hung)
+	slices.Sort(own)
+	// No kind may take all the places.
+	h, o := min(len(hung), keptTests/2), min(len(own), keptTests/4)
+	shown := 0
+	for _, key := range slices.Concat(hung[:h], own[:o], failures, hung[h:], own[o:]) {
+		l := p[key]
+		if l == nil || l.now == nil {
+			continue
+		}
+		if shown++; shown <= keptTests {
+			out = append(append(out, "printed by "+clip(strings.TrimSpace(key))+":"), l.show()...)
+		}
+	}
+	if shown > keptTests {
+		out = append(out, fmt.Sprintf("(%d more printed something; run them alone to see it)", shown-keptTests))
+	}
+	return out
 }
 
 var axiomLine = regexp.MustCompile(`^'([^']+)' (depends on axioms: \[([^\]]*)\]|does not depend on any axioms)`)
