@@ -30,17 +30,19 @@ func Command(ctx context.Context, argv ...string) *exec.Cmd {
 func StopTree(p *os.Process) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	// On Windows a number is not given out again while somebody holds the process. p itself is let go
-	// when it ends and is waited for, which can happen while the tool still starts. So hold it once
-	// more, and only then see that it had not been let go: the number was p's, and stays p's.
-	if held, err := os.FindProcess(p.Pid); err == nil {
-		defer held.Release()
-	}
-	if err := p.Signal(syscall.Signal(0)); errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.EINVAL) {
-		return os.ErrProcessDone // any other error only says that Windows has no such signal
-	}
 	// By full path, not what is first on PATH.
 	if root := os.Getenv("SystemRoot"); root != "" {
+		// A number is not given out again while somebody holds the process. p itself is let go when it
+		// ends and is waited for, which can happen while the tool still starts. So hold it once more,
+		// and only then see that it had not been let go: the number was p's, and stays p's.
+		held, err := os.FindProcess(p.Pid)
+		if err != nil {
+			return p.Kill()
+		}
+		defer held.Release()
+		if err := p.Signal(nothing{}); errors.Is(err, os.ErrProcessDone) || errors.Is(err, syscall.EINVAL) {
+			return os.ErrProcessDone
+		}
 		tool := exec.CommandContext(ctx, filepath.Join(root, "System32", "taskkill.exe"), "/PID", strconv.Itoa(p.Pid), "/T", "/F").Run()
 		if err := p.Kill(); tool != nil { // in any case: nothing may wait for a command that the tool only said it ended
 			return err
@@ -49,6 +51,9 @@ func StopTree(p *os.Process) error {
 	}
 	below := descendants(processes(ctx), os.Getpid(), p.Pid)
 	err := p.Kill() // first, so that it starts nothing more
+	if errors.Is(err, os.ErrProcessDone) {
+		return err // waited for, perhaps before the look: what is below that number need not be its
+	}
 	for _, pid := range below {
 		if c, err := os.FindProcess(pid); err == nil {
 			c.Kill()
@@ -56,6 +61,13 @@ func StopTree(p *os.Process) error {
 	}
 	return err
 }
+
+// nothing is a signal that no system knows, so it is never sent. The error says whether the process
+// had been let go, or only that there is no such signal.
+type nothing struct{}
+
+func (nothing) Signal()        {}
+func (nothing) String() string { return "nothing" }
 
 // processes is a table of process numbers and their parents'.
 func processes(ctx context.Context) string {
