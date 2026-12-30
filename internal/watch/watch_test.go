@@ -83,6 +83,44 @@ func TestDiskLatencyNeedsBothRatioAndFloor(t *testing.T) {
 	}
 }
 
+// An update can change how a write is timed, and with it the reading on an unchanged disk.
+func TestDiskLatencyComparesOnlyReadingsTimedTheSameWay(t *testing.T) {
+	late := func(before, after int) bool {
+		h := append(hist(before, 300, 0.5), hist(after, 300, 0.5)...)
+		for i := before; i < len(h); i++ {
+			h[i].FsyncBy = 1
+		}
+		for i := len(h) - 3; i < len(h); i++ {
+			h[i].FsyncMs = 5
+		}
+		_, ok := kinds(detectMachine(h))["disk-latency"]
+		return ok
+	}
+	for after := 1; after <= 10; after++ {
+		if late(20, after) {
+			t.Fatalf("%d reading(s) after an update were judged by older ones", after)
+		}
+	}
+	if !late(20, 11) || !late(0, 11) {
+		t.Fatal("eight comparable readings are enough to report a slow disk")
+	}
+	h := hist(23, 300, 0.5) // back on the older build after two samples of the newer one
+	for i := 20; i < 23; i++ {
+		h[i].FsyncMs = 5
+	}
+	h[20].FsyncBy, h[21].FsyncBy = 1, 1
+	if _, ok := kinds(detectMachine(h))["disk-latency"]; ok {
+		t.Fatal("two of the three slow readings were timed in another way than the usual ones")
+	}
+}
+
+func TestMeasureSaysHowItTimedTheDisk(t *testing.T) {
+	s, err := Measure(t.TempDir())
+	if err != nil || s.FsyncBy != fsyncBy || fsyncBy == 0 {
+		t.Fatalf("%+v %v", s, err)
+	}
+}
+
 func TestTooLittleHistoryReportsNothing(t *testing.T) {
 	h := hist(5, 300, 0.5)
 	h[4].CPUMBs = 1

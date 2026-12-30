@@ -40,15 +40,15 @@ Other commands: `jm daemon start | stop | log | once | update` (`once` runs one 
 Every `interval_sec` (default 300, bounds 60–3600):
 
 1. **Sample.** One core hashes for 0.1 s; a small synced write to `JM_HOME` is timed three
-   times (on Windows each time is the average of a group of writes, because the clock there is too
-   coarse for one). Cost: under 0.2 s per cycle, under 0.07% of one core at the default interval.
-   No OS counters.
+   times (on a clock that moves in steps, as on Windows, each time is the average of a group of
+   writes). Cost: about 0.17 s per cycle on a machine that is not busy, roughly 0.06% of one core at
+   the default interval. No OS counters.
 2. **Detect** (`internal/watch`), against this machine's own history and JunkMaxxer's records:
 
    | Finding | Meaning | Mechanism |
    |---|---|---|
    | `cpu-slowdown` | three samples in a row below 70% of the usual rate | thermal throttling, power saving, or contention |
-   | `disk-latency` | synced writes 3x slower than usual and over 2 ms | busy or degraded disk, swap activity |
+   | `disk-latency` | synced writes 3x slower than usual and over 2 ms, in three samples in a row (after an update that times them differently, only newer samples count as usual, so this pauses for 11 samples) | busy or degraded disk, swap activity |
    | `ram-budget-high` | `ram_budget_mb` above what the last pressure hardware test measured | jobs planned into swap |
    | `policy-missing`, `policy-unmeasured` | no budgets, or budgets nothing measured | governed runs fall back to 1 job, or run on a guess |
    | `bench-regression` | the latest label of a `jm bench` workload is >10% slower than its baseline | usually an over-tight job cap |

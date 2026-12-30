@@ -197,9 +197,46 @@ func TestSyncTimesReportsAFailedWrite(t *testing.T) {
 	}
 }
 
-func TestDiskNeverReadsASyncedWriteAsFree(t *testing.T) {
-	r, err := Disk(t.TempDir(), 1, 3)
-	if err != nil || r.FsyncMedianMs <= 0 || r.FsyncP95Ms < r.FsyncMedianMs {
-		t.Fatalf("%+v %v", r, err)
+func TestSyncTimesSeesStepsInAnyPairOfReadings(t *testing.T) {
+	for same := 1; same <= 8; same++ { // reading number same repeats the one before it
+		at, reads, writes := time.Unix(1000, 0), 0, 0
+		now := func() time.Time {
+			if reads != same {
+				at = at.Add(50 * time.Nanosecond)
+			}
+			reads++
+			return at
+		}
+		_, err := syncTimes(now, func() error { writes++; at = at.Add(time.Millisecond); return nil }, 1)
+		if err != nil || writes < 2 {
+			t.Errorf("readings %d and %d are the same, but the clock is taken as fine: %d write(s), %v", same, same+1, writes, err)
+		}
+	}
+}
+
+// The clock moves by 5 ms at every 10th reading, so most writes see no step.
+func TestDiskAveragesOnAClockWithSteps(t *testing.T) {
+	reads := 0
+	now := func() time.Time {
+		reads++
+		return time.Unix(1000, 0).Add(time.Duration(reads/10) * 5 * time.Millisecond)
+	}
+	r, err := diskBy(now, t.TempDir(), 1, 3)
+	if err != nil || r.FsyncMedianMs != 0.5 || r.FsyncP95Ms != 0.5 {
+		t.Fatalf("a write takes 0.5 ms by this clock: %+v %v", r, err)
+	}
+}
+
+// Every reading is 1 ms further from the last than the one before, so each timing is 1 ms longer.
+func TestDiskTimesEachWriteOnAFineClock(t *testing.T) {
+	at, gap := time.Unix(1000, 0), time.Duration(0)
+	now := func() time.Time {
+		gap += time.Millisecond
+		at = at.Add(gap)
+		return at
+	}
+	r, err := diskBy(now, t.TempDir(), 1, 3)
+	if err != nil || r.FsyncP95Ms != r.FsyncMedianMs+1 {
+		t.Fatalf("want three timings, 1 ms apart: %+v %v", r, err)
 	}
 }
